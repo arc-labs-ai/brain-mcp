@@ -230,9 +230,13 @@ export function registerSchemaTools(server: McpServer, backend: BrainBackend): v
           .string()
           .min(1)
           .describe(
-            "The BARE declared name, e.g. `prefers` — not `namespace:name`. " +
-              "A qualified name returns `dropped: false` and removes nothing; " +
-              "`dropped: false` also means the bare name did not exist, so check it.",
+            "The bare declared name, e.g. `prefers`, or the own-namespace-qualified " +
+              "name, e.g. `acme:prefers` when your namespace is `acme`. Both " +
+              "resolve to the same local declaration and hash to the same " +
+              "idempotent request. A foreign namespace prefix or more than " +
+              "one `:` is refused with an invalid-request error. Check " +
+              "`dropped: false`: the name was not declared, or the drop failed " +
+              "validation; inspect `validation_errors` for the latter.",
           ),
         force: z
           .boolean()

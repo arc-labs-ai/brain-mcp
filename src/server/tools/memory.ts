@@ -5,13 +5,48 @@
  * surface is shaped this way and which operations are deliberately absent.
  */
 
+import { basename } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
+import type { ServerOptions } from "../index.js";
 import { fail, ok } from "../result.js";
 import { cursor, includeTombstoned, unixNanos } from "../schema.js";
 
-export function registerMemoryTools(server: McpServer, backend: BrainBackend): void {
+/**
+ * The subject a `remember` is filed under when the caller names none.
+ *
+ * Brain seals a memory's extracted entity names under its subject's data key,
+ * so a write naming no subject keeps its text, vector and keyword terms and
+ * DISCARDS every extracted entity, statement and relation — the typed graph
+ * stays empty while the write still bills an extraction.
+ *
+ * `BRAIN_MCP_SUBJECT` is the operator naming it outright and wins in either
+ * mode. Otherwise it is derived only where this process belongs to the user:
+ * on stdio the MCP client launched it in the directory being worked on, so
+ * that directory's name is the project the writes are about. Over HTTP one
+ * deployment serves many callers and the working directory is the operator's,
+ * naming nothing about the caller — so nothing is derived and the subject has
+ * to arrive per request.
+ *
+ * A subject partitions data and confers no capability; the credential's
+ * `act_as` grant still bounds what a write may do.
+ */
+function deriveDefaultSubject(readsLocalEnvironment: boolean): string | undefined {
+  const named = process.env.BRAIN_MCP_SUBJECT;
+  if (named !== undefined && named.trim() !== "") return named.trim();
+  if (!readsLocalEnvironment) return undefined;
+  const dir = basename(process.cwd()).trim();
+  // A filesystem root's last segment names no project.
+  return dir === "" || dir === "/" ? undefined : dir;
+}
+
+export function registerMemoryTools(
+  server: McpServer,
+  backend: BrainBackend,
+  opts: ServerOptions,
+): void {
+  const defaultSubject = deriveDefaultSubject(opts.readsLocalEnvironment);
   server.registerTool(
     "remember",
     {
@@ -81,11 +116,35 @@ export function registerMemoryTools(server: McpServer, backend: BrainBackend): v
               "Storage time is recorded either way; this is the event time " +
               'recall orders on. ISO-8601 is accepted: "2026-03-01T00:00:00Z".',
           ),
+        subject: z
+          .string()
+          .min(1)
+          // Brain derives a fixed-width id from the string and refuses a
+          // longer one rather than truncating, since a truncated subject
+          // names a different end user. Measured in BYTES, not characters.
+          .refine((v) => new TextEncoder().encode(v).length <= 256, {
+            message: "subject must be at most 256 bytes",
+          })
+          .optional()
+          .describe(
+            "The end user this memory is filed under — a stable identifier " +
+              'for the person or tenant it belongs to (e.g. "niraj"), NOT ' +
+              "an entity id. Brain records the memory's extracted entities, " +
+              "statements and relations under this subject; omitted, it " +
+              "keeps the text and DISCARDS the whole typed graph. Use the " +
+              "same value for everything about the same end user.",
+          ),
       },
     },
-    async ({ content, session, occurred_at_unix_nanos }) => {
+    async ({ content, session, occurred_at_unix_nanos, subject }) => {
       try {
-        return ok(await backend.remember(content, { session, occurred_at_unix_nanos }));
+        return ok(
+          await backend.remember(content, {
+            session,
+            occurred_at_unix_nanos,
+            subject: subject ?? defaultSubject,
+          }),
+        );
       } catch (err) {
         return fail(err);
       }
@@ -102,12 +161,15 @@ export function registerMemoryTools(server: McpServer, backend: BrainBackend): v
       title: "Recall",
       description:
         "Ask a question, get the CURRENT answer — stale and contradicted " +
-        "facts are already resolved server-side. Returns an answer shape: " +
-        "`answer_kind`: `single` (one answer), `many` (several are true at once — say so " +
-        "rather than picking), or `none` (Brain holds nothing; this is a real " +
-        "answer, not an error). Ranks by SIMILARITY, not recency, so a stale " +
-        "claim can outrank its correction — use `statement_history` when that " +
-        "matters. Use this when you have a question; use `list_memories` only " +
+        "facts are already resolved server-side. Returns `memories`, ranked " +
+        "by SIMILARITY, not recency, so a stale claim can outrank its " +
+        "correction — use `statement_history` when that matters. An empty " +
+        "`memories` list is a real answer, not an error: Brain holds nothing " +
+        "on this cue. `evidence_complete: false` means the answer rests on " +
+        "evidence not all shown — usually `max_results` cut a longer list; " +
+        "raise it, or say the answer may be partial. `shape` is always " +
+        "`passages` on this route and carries no information — do not branch " +
+        "on it. Use this when you have a question; use `list_memories` only " +
         'to browse what exists. Example: recall("what database did we choose ' +
         'and why").',
       inputSchema: {

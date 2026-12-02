@@ -57,7 +57,8 @@ beforeAll(async () => {
     } else if (path === "/v1/recall") {
       res.end(
         JSON.stringify({
-          answer_kind: "single",
+          shape: "passages",
+          evidence_complete: true,
           memories: [{ memory_id: "42", text: "Ada likes dark roast" }],
         }),
       );
@@ -81,7 +82,8 @@ beforeAll(async () => {
           session_id: "sess",
           namespace: "acme",
           space_id: "s",
-          answer_kind: "none",
+          shape: "passages",
+          evidence_complete: true,
           memories: [],
           items: [],
           entities: [],

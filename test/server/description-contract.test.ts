@@ -45,13 +45,18 @@ describe("descriptions and defaults match the wire contract", () => {
     }
   });
 
-  it("describes recall's real answer_kind values", async () => {
+  it("states recall's answer fields and enumerates no unreachable shape", async () => {
     const tools = await listTools();
     const recall = tools.find((tool) => tool.name === "recall");
     const description = recall?.description ?? "";
-    expect(description).toContain("answer_kind");
-    expect(description).toContain("many");
-    expect(description).not.toContain("multiple");
+    expect(description).toContain("`passages`");
+    expect(description).toContain("evidence_complete");
+    expect(description).not.toContain("answer_kind");
+    // A cell-shaped answer needs a declared (subject, predicate), which the
+    // recall body cannot carry, so `shape` is always `passages` here. Naming
+    // the other values invites a branch the model can never take.
+    const unreachable = ["`singular`", "`set`", "`contested`", "`scalar`", "`empty`"];
+    for (const value of unreachable) expect(description).not.toContain(value);
   });
 
   it("explains that resolve_entity creation requires type_hint", async () => {
@@ -154,7 +159,17 @@ describe("descriptions and defaults match the wire contract", () => {
           {}) as Record<string, { description?: string; maximum?: number }>
       )[fieldName];
 
-    expect(property("drop_schema_type", "name").description).toContain("BARE");
+    expect(property("drop_schema_type", "name").description).toContain(
+      "bare declared name",
+    );
+    expect(property("drop_schema_type", "name").description).toContain(
+      "own-namespace-qualified",
+    );
+    expect(property("drop_schema_type", "name").description).toContain("acme:prefers");
+    expect(property("drop_schema_type", "name").description).toContain(
+      "A foreign namespace prefix or more than one `:` is refused " +
+        "with an invalid-request error",
+    );
     expect(property("drop_schema_type", "name").description).toContain("dropped: false");
     expect(property("subscribe_events", "from_lsn").description).toContain("AT this");
     expect(property("subscribe_events", "from_lsn").description).not.toContain(

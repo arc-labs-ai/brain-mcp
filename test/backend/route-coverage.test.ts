@@ -27,12 +27,17 @@ interface RouteSnapshot {
 // the tool does not offer a value that would be useful to send.
 const EXEMPT_PARAMETER_NAMES = new Set(["max_inflight", "move_to_alias"]);
 
+// The generated response shapes mirror the contract, so a parameter name
+// occurring there says nothing about whether a TOOL can send it. Counting it
+// would let a parameter drop out of the surface while this test still passed.
+const GENERATED = "contract-types.ts";
+
 function readTypeScriptFiles(directory: string): string {
   return readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) return [readTypeScriptFiles(path)];
-      return entry.isFile() && entry.name.endsWith(".ts")
+      return entry.isFile() && entry.name.endsWith(".ts") && entry.name !== GENERATED
         ? [readFileSync(path, "utf8")]
         : [];
     })

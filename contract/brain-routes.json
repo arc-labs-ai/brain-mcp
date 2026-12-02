@@ -1,5 +1,6 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
+  "source_sha256": "b03ac896751efcd74e44479f47ab7400f150a5dffc8a3d1eb839111d4ccc8d9c",
   "generated_from": 58,
   "routes": [
     {

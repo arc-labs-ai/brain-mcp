@@ -62,7 +62,7 @@ beforeAll(async () => {
       authorization: req.headers.authorization,
     });
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ answer_kind: "none", memories: [] }));
+    res.end(JSON.stringify({ shape: "passages", evidence_complete: true, memories: [] }));
   });
   const backendPort = await listen(backendServer);
 

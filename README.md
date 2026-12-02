@@ -152,8 +152,11 @@ key, and run as a non-root user.
 a customer or tenant id: the identity is the caller's credential, resolved
 server-side, so there is nothing for an agent to set — or to get wrong.
 
-Predicates and relation types are always `namespace:name` — `acme:prefers`,
-never `prefers`. A bare name is rejected. `whoami` gives you the namespace.
+Use `namespace:name` for predicates and relation types — `acme:prefers`.
+`whoami` gives you the namespace. `drop_schema_type` also accepts the bare
+local name, such as `prefers`; its qualified form must name your own
+namespace. A foreign prefix or more than one `:` is refused with an
+invalid-request error.
 
 **Memory** — The core loop. Most agents only ever call the first three.
 

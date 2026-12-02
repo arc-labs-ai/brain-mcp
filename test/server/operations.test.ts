@@ -37,7 +37,8 @@ beforeAll(async () => {
       JSON.stringify({
         ok: true,
         memory_id: "42",
-        answer_kind: "none",
+        shape: "passages",
+        evidence_complete: true,
         memories: [],
         // `delete_space` confirms against whoami's space_id before deleting.
         space_id: "space-under-test",
