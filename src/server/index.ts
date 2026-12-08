@@ -95,7 +95,7 @@ export interface ServerOptions {
 export function buildServer(backend: BrainBackend, opts: ServerOptions): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
-  registerMemoryTools(server, backend, opts);
+  registerMemoryTools(server, backend);
   registerCognitiveTools(server, backend);
   registerGraphTools(server, backend);
   registerEntitiesTools(server, backend);

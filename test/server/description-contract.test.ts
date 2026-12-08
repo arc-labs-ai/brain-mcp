@@ -45,6 +45,88 @@ describe("descriptions and defaults match the wire contract", () => {
     }
   });
 
+  it("states which edits a created space refuses and what it accepts", async () => {
+    const tools = await listTools();
+    const describedAs = new Map(tools.map((t) => [t.name, t.description ?? ""]));
+    for (const name of [
+      "update_entity",
+      "rename_entity",
+      "merge_entities",
+      "unmerge_entity",
+      "delete_entity",
+      "supersede_relation",
+      "delete_relation",
+      "supersede_statement",
+      "delete_statement",
+      "retract_statement",
+      "delete_space",
+      "delete_session",
+      "encode_vector",
+    ]) {
+      expect(describedAs.get(name), name).toContain("Refused on a created space");
+    }
+    for (const name of ["create_entity", "create_relation"]) {
+      expect(describedAs.get(name), name).not.toContain("Refused on a created space");
+    }
+    expect(describedAs.get("supersede_statement")).not.toContain("almost always");
+    expect(describedAs.get("create_entity")).toContain(
+      "returns the existing entity's id",
+    );
+    expect(describedAs.get("create_relation")).toContain("1-8 active memory ids");
+    expect(describedAs.get("create_space")).toContain("first use");
+
+    const relationProps = (tools.find((t) => t.name === "create_relation")?.inputSchema
+      .properties ?? {}) as Record<string, { description?: string }>;
+    expect(relationProps.evidence?.description).toContain("REQUIRED: 1-8");
+    expect(relationProps.properties?.description).toContain("Refused on a created space");
+  });
+
+  it("promises no automatic supersession on the core loop", async () => {
+    const describedAs = new Map(
+      (await listTools()).map((t) => [t.name, t.description ?? ""]),
+    );
+    for (const name of ["remember", "recall", "forget"]) {
+      expect(describedAs.get(name), name).not.toMatch(/supersed|resolved server-side/i);
+    }
+    expect(describedAs.get("remember")).toContain("`forget` the memory");
+    expect(describedAs.get("resolve_entity")).not.toContain("duplicate is an error");
+    expect(describedAs.get("resolve_entity")).toContain("returns the existing entity");
+  });
+
+  it("marks the tools that read namespace data rather than space memories", async () => {
+    const describedAs = new Map(
+      (await listTools()).map((t) => [t.name, t.description ?? ""]),
+    );
+    for (const name of [
+      "reason",
+      "plan",
+      "trace_query",
+      "materialize_directives",
+      "list_spaces",
+    ]) {
+      expect(describedAs.get(name), name).toContain(
+        "Reads namespace data, not space memories",
+      );
+    }
+  });
+
+  it("requires create_statement evidence and offers the subject on the create tools", async () => {
+    const tools = await listTools();
+    const schemaOf = (name: string) =>
+      tools.find((t) => t.name === name)?.inputSchema as {
+        properties: Record<string, { minItems?: number; maxItems?: number }>;
+        required?: string[];
+      };
+    const statement = schemaOf("create_statement");
+    expect(statement.required).toContain("evidence");
+    expect(statement.properties.evidence).toMatchObject({ minItems: 1, maxItems: 8 });
+    expect(statement.properties).toHaveProperty("end_user_subject");
+    expect(schemaOf("supersede_statement").required ?? []).not.toContain("evidence");
+    for (const name of ["create_entity", "create_relation", "remember"]) {
+      expect(schemaOf(name).properties, name).toHaveProperty("subject");
+    }
+  });
+
   it("states recall's answer fields and enumerates no unreachable shape", async () => {
     const tools = await listTools();
     const recall = tools.find((tool) => tool.name === "recall");

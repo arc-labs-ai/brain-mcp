@@ -12,6 +12,10 @@
  * the client owns the process — so the credential comes from the environment.
  *
  * The rule, in one line: the credential comes from the transport.
+ *
+ * The space and subject follow the same rule. Over HTTP each request names
+ * its own with `X-Brain-Space` / `X-Brain-Subject`; on stdio they come from
+ * `BRAIN_SPACE` / `BRAIN_SUBJECT`, which the HTTP path never reads.
  */
 
 /**
@@ -48,6 +52,13 @@ export interface Config {
    *  single worst failure this design exists to prevent, because it looks
    *  exactly like success. */
   apiKey?: string;
+  /** The space every stdio request addresses, from `BRAIN_SPACE`: a slug or
+   *  a space UUID. Required by a namespace-scoped key; a space-scoped key may
+   *  leave it unset. Undefined in HTTP mode. */
+  space?: string;
+  /** The end user stdio writes are filed under, from `BRAIN_SUBJECT`. At most
+   *  256 bytes. Undefined in HTTP mode. */
+  subject?: string;
   /** Port the Streamable HTTP transport listens on. */
   port: number;
   /** Host/interface to bind. */
@@ -67,6 +78,25 @@ function required(name: string): string {
 function optional(name: string, fallback: string): string {
   const v = process.env[name];
   return v === undefined || v.trim() === "" ? fallback : v.trim();
+}
+
+function optionalUnset(name: string): string | undefined {
+  const v = process.env[name];
+  return v === undefined || v.trim() === "" ? undefined : v.trim();
+}
+
+/** Brain refuses a subject over 256 bytes rather than truncating it. */
+export const SUBJECT_MAX_BYTES = 256;
+
+function subjectFromEnv(): string | undefined {
+  const subject = optionalUnset("BRAIN_SUBJECT");
+  if (
+    subject !== undefined &&
+    new TextEncoder().encode(subject).length > SUBJECT_MAX_BYTES
+  ) {
+    throw new ConfigError(`BRAIN_SUBJECT must be at most ${SUBJECT_MAX_BYTES} bytes`);
+  }
+  return subject;
 }
 
 function stripTrailingSlash(url: string): string {
@@ -104,6 +134,8 @@ export function loadConfig(stdio = false): Config {
     // stdio: the client owns the process and holds the key, so the env is the
     // only place it can come from. HTTP: every request brings its own.
     apiKey: stdio ? required("BRAIN_MCP_API_KEY") : undefined,
+    space: stdio ? optionalUnset("BRAIN_SPACE") : undefined,
+    subject: stdio ? subjectFromEnv() : undefined,
     port,
     host: optional("BRAIN_MCP_HOST", "0.0.0.0"),
     requestTimeoutMs,

@@ -13,6 +13,10 @@
  * bearer can do nothing but collect a 401. There is no ambient authority here
  * to misconfigure, which is also why this endpoint is safe to expose directly
  * rather than behind a shared-secret gate.
+ *
+ * Scope: the caller's `X-Brain-Space` and `X-Brain-Subject` are forwarded on
+ * every backend call. A namespace-scoped key picks its space with the first;
+ * the second names the end user writes are filed under.
  */
 
 import { realpathSync } from "node:fs";
@@ -25,7 +29,7 @@ import express, {
   type Request,
   type Response,
 } from "express";
-import { BrainBackend } from "./backend/index.js";
+import { BrainBackend, type RequestScope } from "./backend/index.js";
 import { type Config, ConfigError, loadConfig } from "./config/index.js";
 import { buildServer } from "./server/index.js";
 
@@ -46,6 +50,21 @@ function bearerFrom(header: string | undefined): string | undefined {
   const m = /^[Bb]earer[ ]+(.+)$/.exec(header.trim());
   const token = m?.[1]?.trim();
   return token !== undefined && token.length > 0 ? token : undefined;
+}
+
+/** A scope header's value, or undefined when absent or blank. */
+function headerValue(header: string | string[] | undefined): string | undefined {
+  const value = Array.isArray(header) ? header[0] : header;
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+
+/** The space and subject the caller named, forwarded to the backend verbatim. */
+function scopeFrom(req: Request): RequestScope {
+  return {
+    space: headerValue(req.headers["x-brain-space"]),
+    subject: headerValue(req.headers["x-brain-subject"]),
+  };
 }
 
 /**
@@ -130,7 +149,7 @@ export function buildApp(cfg: Config): Express {
       unauthorized(res);
       return;
     }
-    const backend = new BrainBackend(cfg, credential);
+    const backend = new BrainBackend(cfg, credential, scopeFrom(req));
     const server = buildServer(backend, { readsLocalEnvironment: false });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -245,11 +264,13 @@ async function serveStdio(cfg: Config): Promise<void> {
   if (cfg.apiKey === undefined) {
     throw new Error("unreachable: stdio config without a credential");
   }
-  const server = buildServer(new BrainBackend(cfg, cfg.apiKey), {
+  const scope: RequestScope = { space: cfg.space, subject: cfg.subject };
+  const server = buildServer(new BrainBackend(cfg, cfg.apiKey, scope), {
     readsLocalEnvironment: true,
   });
   const transport = new StdioServerTransport();
-  console.error(`brain-mcp on stdio → backend ${cfg.backendUrl}`);
+  const space = cfg.space === undefined ? "" : ` space ${cfg.space}`;
+  console.error(`brain-mcp on stdio → backend ${cfg.backendUrl}${space}`);
   await server.connect(transport);
 }
 

@@ -163,8 +163,9 @@ describe("brain-mcp URL construction", () => {
 describe("response hygiene", () => {
   it("summarises the embedding instead of spending the agent's context on it", async () => {
     // Measured live: artifact.vector was 4,716 of 8,701 characters — 54% of
-    // the response — and 384 raw floats are not actionable for an agent.
-    const vector = Array.from({ length: 384 }, () => 0.05);
+    // the response — and raw floats are not actionable for an agent. The
+    // dimension is the deployment's model's; 1024 is the local stack's.
+    const vector = Array.from({ length: 1024 }, () => 0.05);
     const server = createServer((_req, res) => {
       res.setHeader("content-type", "application/json");
       res.end(
@@ -189,9 +190,10 @@ describe("response hygiene", () => {
     const summary = artifact.vector as Record<string, unknown>;
 
     expect(Array.isArray(summary)).toBe(false);
-    expect(summary.dimensions).toBe(384);
-    // sqrt(384 * 0.05^2) = 0.9798
-    expect(summary.magnitude).toBeCloseTo(0.9798, 3);
+    expect(summary.dimensions).toBe(1024);
+    expect(summary.note).not.toMatch(/\d/);
+    // sqrt(1024 * 0.05^2) = 1.6
+    expect(summary.magnitude).toBeCloseTo(1.6, 3);
     // Everything else survives untouched.
     expect(out.text).toBe("Ada likes dark roast");
     expect(artifact.graph).toEqual({ nodes: [], edges: [] });

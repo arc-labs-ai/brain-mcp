@@ -62,9 +62,9 @@ const credentialFields = {
     .string()
     .min(1)
     .describe(
-      "The model Brain should use for extraction and HyPE on every write, " +
+      "The model Brain should use for extraction on every write, " +
         "e.g. `gpt-4o-mini` or `claude-haiku-4-5`. Pick a cheap, fast model: " +
-        "it runs twice per memory stored.",
+        "it runs on every memory stored.",
     ),
   api_key_env: z
     .string()
@@ -97,9 +97,9 @@ export function registerIdentityTools(
       },
       title: "Who am I",
       description:
-        "Report the identity this connection runs as — the namespace and space " +
-        "your API key resolves to on the server. Call it first when anything " +
-        "looks like it is reading the wrong workspace.",
+        "Report the identity this connection runs as — the namespace, and the " +
+        "space your key and the client's space selection resolve to. Call it " +
+        "first when anything looks like it is reading the wrong workspace.",
       inputSchema: {},
     },
     async () => {
@@ -200,9 +200,9 @@ export function registerIdentityTools(
       description:
         "Install this workspace's LLM provider key, so writes can be " +
         "extracted into typed facts. Brain calls a provider on EVERY " +
-        "`remember` — once to extract statements and entities, once for the " +
-        "retrieval questions — so without a key a write is refused rather " +
-        "than stored ungrounded. Replaces any key already registered. The " +
+        "`remember` to extract statements and entities, so without a key a " +
+        "write is refused rather than stored ungrounded. Replaces any key " +
+        "already registered. The " +
         "key is verified with the provider before it is stored, so a typo " +
         "fails here rather than on every later write. Takes the NAME of an " +
         "environment variable, never the key: run " +

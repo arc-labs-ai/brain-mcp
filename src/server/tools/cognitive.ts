@@ -23,7 +23,8 @@ export function registerCognitiveTools(server: McpServer, backend: BrainBackend)
       description:
         "Find a route from a start state to a goal across what is known about " +
         "the workspace. Use for 'how do we get from here to there' questions; it " +
-        "reasons over stored facts rather than inventing steps.",
+        "reasons over stored facts rather than inventing steps. " +
+        "Reads namespace data, not space memories.",
       inputSchema: {
         start: z.string().min(1).describe("The starting state, in plain language."),
         goal: z.string().min(1).describe("The desired end state."),
@@ -110,7 +111,8 @@ export function registerCognitiveTools(server: McpServer, backend: BrainBackend)
       title: "Reason",
       description:
         "Infer what follows from an observation, given what is already known " +
-        "in the workspace. Use to check an implication before acting on it.",
+        "in the workspace. Use to check an implication before acting on it. " +
+        "Reads namespace data, not space memories.",
       inputSchema: {
         observation: z.string().min(1).describe("What was observed."),
         depth: z

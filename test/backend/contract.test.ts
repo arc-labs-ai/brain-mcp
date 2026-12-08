@@ -299,6 +299,7 @@ const ROUTES: RouteCase[] = [
       subject: "x",
       predicate: "acme:prefers",
       object: { kind: "entity", id: "e1" },
+      evidence: ["42"],
     },
     method: "POST",
     path: "/v1/statements",

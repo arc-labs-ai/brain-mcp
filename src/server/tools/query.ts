@@ -146,7 +146,7 @@ export function registerQueryTools(server: McpServer, backend: BrainBackend): vo
         "Run a query and report what each stage ACTUALLY cost. This EXECUTES " +
         "the query — it is not a dry run and not free. Use when something is " +
         "slow and you need the stage responsible; use `explain_query` when " +
-        "the plan alone will do.",
+        "the plan alone will do. Reads namespace data, not space memories.",
       inputSchema: {
         text: z.string().min(1).describe("The query text to run and measure."),
         ...queryFields,

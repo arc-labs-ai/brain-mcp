@@ -15,6 +15,8 @@ const TOUCHED = [
   "BRAIN_MCP_API_KEY",
   "BRAIN_MCP_OAUTH_ENABLED",
   "BRAIN_MCP_PORT",
+  "BRAIN_SPACE",
+  "BRAIN_SUBJECT",
 ] as const;
 
 let saved: Record<string, string | undefined> = {};
@@ -62,5 +64,38 @@ describe("credential source", () => {
     // rather than by a tenant seeing someone else's memories.
     process.env.BRAIN_MCP_OAUTH_ENABLED = "true";
     expect(() => loadConfig(false)).toThrow(/no longer has an OAuth mode/);
+  });
+});
+
+describe("space and subject source", () => {
+  it("stdio mode takes the space and subject from the environment", () => {
+    process.env.BRAIN_MCP_API_KEY = "brain_local";
+    process.env.BRAIN_SPACE = " arc-labs-ai ";
+    process.env.BRAIN_SUBJECT = "niraj";
+    const cfg = loadConfig(true);
+    expect(cfg.space).toBe("arc-labs-ai");
+    expect(cfg.subject).toBe("niraj");
+  });
+
+  it("stdio mode leaves both unset when the environment names neither", () => {
+    process.env.BRAIN_MCP_API_KEY = "brain_local";
+    process.env.BRAIN_SPACE = "  ";
+    const cfg = loadConfig(true);
+    expect(cfg.space).toBeUndefined();
+    expect(cfg.subject).toBeUndefined();
+  });
+
+  it("HTTP mode never reads them: each request names its own", () => {
+    process.env.BRAIN_SPACE = "arc-labs-ai";
+    process.env.BRAIN_SUBJECT = "niraj";
+    const cfg = loadConfig(false);
+    expect(cfg.space).toBeUndefined();
+    expect(cfg.subject).toBeUndefined();
+  });
+
+  it("refuses a BRAIN_SUBJECT over 256 bytes", () => {
+    process.env.BRAIN_MCP_API_KEY = "brain_local";
+    process.env.BRAIN_SUBJECT = "é".repeat(129);
+    expect(() => loadConfig(true)).toThrow(/BRAIN_SUBJECT must be at most 256 bytes/);
   });
 });

@@ -5,48 +5,13 @@
  * surface is shaped this way and which operations are deliberately absent.
  */
 
-import { basename } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
-import type { ServerOptions } from "../index.js";
 import { fail, ok } from "../result.js";
-import { cursor, includeTombstoned, unixNanos } from "../schema.js";
+import { cursor, endUserSubject, includeTombstoned, unixNanos } from "../schema.js";
 
-/**
- * The subject a `remember` is filed under when the caller names none.
- *
- * Brain seals a memory's extracted entity names under its subject's data key,
- * so a write naming no subject keeps its text, vector and keyword terms and
- * DISCARDS every extracted entity, statement and relation — the typed graph
- * stays empty while the write still bills an extraction.
- *
- * `BRAIN_MCP_SUBJECT` is the operator naming it outright and wins in either
- * mode. Otherwise it is derived only where this process belongs to the user:
- * on stdio the MCP client launched it in the directory being worked on, so
- * that directory's name is the project the writes are about. Over HTTP one
- * deployment serves many callers and the working directory is the operator's,
- * naming nothing about the caller — so nothing is derived and the subject has
- * to arrive per request.
- *
- * A subject partitions data and confers no capability; the credential's
- * `act_as` grant still bounds what a write may do.
- */
-function deriveDefaultSubject(readsLocalEnvironment: boolean): string | undefined {
-  const named = process.env.BRAIN_MCP_SUBJECT;
-  if (named !== undefined && named.trim() !== "") return named.trim();
-  if (!readsLocalEnvironment) return undefined;
-  const dir = basename(process.cwd()).trim();
-  // A filesystem root's last segment names no project.
-  return dir === "" || dir === "/" ? undefined : dir;
-}
-
-export function registerMemoryTools(
-  server: McpServer,
-  backend: BrainBackend,
-  opts: ServerOptions,
-): void {
-  const defaultSubject = deriveDefaultSubject(opts.readsLocalEnvironment);
+export function registerMemoryTools(server: McpServer, backend: BrainBackend): void {
   server.registerTool(
     "remember",
     {
@@ -79,9 +44,9 @@ export function registerMemoryTools(
         'who owns a system. Almost nobody says "remember that" — they say ' +
         "it once, in passing, and expect you to still know it next week. " +
         "Store it the moment it goes past, in one self-contained sentence, " +
-        "and do not announce every write. Brain extracts typed facts and " +
-        "supersedes ones that changed — so correcting a fact is another " +
-        "`remember`, never a `forget`. Returns the memory id (a long decimal " +
+        "and do not announce every write. To correct a fact, `remember` the " +
+        "corrected one and `forget` the memory that stated the wrong one. " +
+        "Returns the memory id (a long decimal " +
         'string, NOT a UUID). Example: "Priya owns the billing service; we ' +
         'chose Postgres over Dynamo for the join". NEVER store secrets, keys ' +
         "or tokens, file contents you just read, what the repo already " +
@@ -116,24 +81,7 @@ export function registerMemoryTools(
               "Storage time is recorded either way; this is the event time " +
               'recall orders on. ISO-8601 is accepted: "2026-03-01T00:00:00Z".',
           ),
-        subject: z
-          .string()
-          .min(1)
-          // Brain derives a fixed-width id from the string and refuses a
-          // longer one rather than truncating, since a truncated subject
-          // names a different end user. Measured in BYTES, not characters.
-          .refine((v) => new TextEncoder().encode(v).length <= 256, {
-            message: "subject must be at most 256 bytes",
-          })
-          .optional()
-          .describe(
-            "The end user this memory is filed under — a stable identifier " +
-              'for the person or tenant it belongs to (e.g. "niraj"), NOT ' +
-              "an entity id. Brain records the memory's extracted entities, " +
-              "statements and relations under this subject; omitted, it " +
-              "keeps the text and DISCARDS the whole typed graph. Use the " +
-              "same value for everything about the same end user.",
-          ),
+        subject: endUserSubject.optional(),
       },
     },
     async ({ content, session, occurred_at_unix_nanos, subject }) => {
@@ -142,7 +90,7 @@ export function registerMemoryTools(
           await backend.remember(content, {
             session,
             occurred_at_unix_nanos,
-            subject: subject ?? defaultSubject,
+            subject,
           }),
         );
       } catch (err) {
@@ -160,10 +108,10 @@ export function registerMemoryTools(
       },
       title: "Recall",
       description:
-        "Ask a question, get the CURRENT answer — stale and contradicted " +
-        "facts are already resolved server-side. Returns `memories`, ranked " +
-        "by SIMILARITY, not recency, so a stale claim can outrank its " +
-        "correction — use `statement_history` when that matters. An empty " +
+        "Ask a question, get the memories that answer it. Returns `memories`, " +
+        "ranked by SIMILARITY, not recency: an old fact and its correction " +
+        "can both appear, so prefer the newer one and `forget` the wrong one " +
+        "when you find it. An empty " +
         "`memories` list is a real answer, not an error: Brain holds nothing " +
         "on this cue. `evidence_complete: false` means the answer rests on " +
         "evidence not all shown — usually `max_results` cut a longer list; " +
@@ -197,8 +145,8 @@ export function registerMemoryTools(
           .enum(["space", "namespace"])
           .optional()
           .describe(
-            "`space` (default) searches the caller's own space; `namespace` " +
-              "fans out across every space in the namespace and merges.",
+            "`space` (default) searches the addressed space. `namespace` is " +
+              "refused on a space; leave it unset.",
           ),
         include_graph: z
           .boolean()
@@ -249,9 +197,9 @@ export function registerMemoryTools(
       title: "Forget",
       description:
         "Delete ONE memory by id, for something that should never have been " +
-        "stored — wrong, private, or noise. This is NOT how to update a fact: " +
-        "a changed fact is another `remember`, which supersedes the old one " +
-        'and keeps the chain so "what did we think before" stays answerable. ' +
+        "stored — wrong, private, or noise — and for the wrong half of a " +
+        "correction: `remember` the corrected fact, then forget the memory " +
+        "that stated the old one. " +
         "The default is not a recoverable soft state: the memory disappears " +
         "from every read path. Takes a memory id (long decimal), not a UUID.",
       inputSchema: {
@@ -286,7 +234,8 @@ export function registerMemoryTools(
       },
       title: "List memories",
       description:
-        'Page through what is stored, newest first. For BROWSING — "what do ' +
+        "Page through what is stored in the caller's own space, newest first. " +
+        'For BROWSING — "what do ' +
         'you have about me", an audit, or showing a user their own data. When ' +
         "you have a question, use `recall` instead: it resolves " +
         "contradictions and ranks by relevance, and this does neither. " +
@@ -327,7 +276,8 @@ export function registerMemoryTools(
         "provenance, how it scored, and its edges to other memories. Use when " +
         "a recall returned something surprising and you want to know why THAT " +
         "memory matched. Takes a memory id (long decimal) — passing a " +
-        "statement or entity UUID here resolves to nothing.",
+        "statement or entity UUID here resolves to nothing. The embedding is " +
+        "summarised: its `dimensions` depend on the deployment's model.",
       inputSchema: {
         memory_id: z.string().min(1).describe("The memory id to inspect."),
       },
@@ -354,7 +304,8 @@ export function registerMemoryTools(
         "it has learned — into a block ready to drop into a system prompt. " +
         "Call it at the start of a session rather than recalling directives " +
         "one at a time; it returns the block plus the statement ids it was " +
-        "built from, so you can follow any line back to its source.",
+        "built from, so you can follow any line back to its source. " +
+        "Reads namespace data, not space memories.",
       inputSchema: {
         sessions: z
           .array(z.number().int().nonnegative())
@@ -409,6 +360,7 @@ export function registerMemoryTools(
       title: "Store a pre-computed embedding",
       description:
         "Store a memory whose embedding the CALLER already computed. " +
+        "Refused on a created space. " +
         "ALMOST CERTAINLY NOT WHAT YOU WANT: `remember` takes text and lets " +
         "Brain embed it with the model the rest of the workspace was indexed " +
         "under. This exists for a program driving this server that holds " +
@@ -428,7 +380,8 @@ export function registerMemoryTools(
           .min(1)
           .describe(
             "The embedding, as plain floats. Its length must equal the " +
-              "deployment's `vector_dim` from `capabilities` — 384 by default. " +
+              "deployment's `vector_dim` from `capabilities`, which depends on " +
+              "its embedding model. " +
               "Its L2 norm must be within [0.999000, 1.001000]; normalize the " +
               "vector before sending it.",
           ),

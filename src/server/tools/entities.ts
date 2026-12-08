@@ -9,7 +9,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok } from "../result.js";
-import { cursor, includeTombstoned } from "../schema.js";
+import { cursor, endUserSubject, includeTombstoned } from "../schema.js";
 
 export function registerEntitiesTools(server: McpServer, backend: BrainBackend): void {
   server.registerTool(
@@ -23,8 +23,10 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
       title: "Create entity",
       description:
         "Declare an entity of a type the workspace already knows (see " +
-        "`get_schema` — an undeclared type is rejected, not invented). Call " +
-        "`resolve_entity` first: creating one that exists is an error. Build " +
+        "`get_schema` — an undeclared type is rejected, not invented). " +
+        "Creating a name that already exists returns the existing entity's " +
+        "id rather than a conflict or a duplicate; `resolve_entity` finds it " +
+        "by an alias as well. Build " +
         "entities when the domain has objects you will QUERY ACROSS — people, " +
         "services, repositories. For loose prose, `remember` already extracts " +
         "what it can.",
@@ -39,11 +41,14 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
               "finds it by any of them. Supplying them at creation avoids the " +
               "duplicate that gets created later under the other name.",
           ),
+        subject: endUserSubject.optional(),
       },
     },
-    async ({ entity_type_id, canonical_name, aliases }) => {
+    async ({ entity_type_id, canonical_name, aliases, subject }) => {
       try {
-        return ok(await backend.createEntity(entity_type_id, canonical_name, aliases));
+        return ok(
+          await backend.createEntity(entity_type_id, canonical_name, aliases, subject),
+        );
       } catch (err) {
         return fail(err);
       }
@@ -160,8 +165,8 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
       description:
         "Match a candidate name exactly, ignoring case and surrounding whitespace, " +
         "against the canonical name or recorded aliases. Matching is not fuzzy or " +
-        "partial. Call this before `create_entity`: creating a duplicate is an " +
-        "error. Outcomes are `resolved` for one match, `ambiguous` when multiple " +
+        "partial. `create_entity` with a name that already exists returns the " +
+        "existing entity, so resolve first only to find it by an alias. Outcomes are `resolved` for one match, `ambiguous` when multiple " +
         "candidates match, `not_found` when none match, and `created` only when " +
         "`allow_create` is true. For `ambiguous`, use `candidate_ids` to " +
         "disambiguate, such as with `type_hint`; do not treat it as a miss. " +
@@ -190,7 +195,8 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
           .boolean()
           .optional()
           .describe(
-            "Mint the entity when nothing matches; type_hint is required for creation. " +
+            "Mint the entity when nothing matches; refused on a created space, " +
+              "where `create_entity` creates. type_hint is required for creation. " +
               "Without type_hint, the call returns not_found and creates nothing. " +
               "Default false — resolve is a read. " +
               "Prefer leaving this off and calling `create_entity` deliberately, " +
@@ -404,7 +410,9 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
         "anything you omit is dropped, so send every field you mean to keep. " +
         "When only the name changed, use `rename_entity` instead: it keeps " +
         "the old name as an alias, which is what lets `resolve_entity` still " +
-        "find it by what people used to call it.",
+        "find it by what people used to call it. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         entity_id: z.string().min(1).describe("The entity to update."),
         canonical_name: z.string().min(1).describe("The new canonical display name."),
@@ -442,7 +450,9 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
         "alias. Use this rather than `update_entity` when only the name " +
         "changed — `update_entity` replaces wholesale and would drop the " +
         "alias, after which `resolve_entity` can no longer find it by its old " +
-        "name.",
+        "name. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         entity_id: z.string().min(1).describe("The entity to rename."),
         new_canonical_name: z.string().min(1).describe("The new canonical display name."),
@@ -470,7 +480,9 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
         "records for one person, a service under two names. Reversible with " +
         "`unmerge_entity`. Merge on clear evidence only: a merged graph reads " +
         "as settled fact to everything downstream, so when it is a guess, ask " +
-        "first.",
+        "first. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         survivor_entity_id: z.string().min(1).describe("The entity that remains."),
         merged_entity_id: z.string().min(1).describe("The entity folded into it."),
@@ -508,7 +520,9 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
       description:
         "Pull an entity back out of the survivor it was merged into — the " +
         "undo for merge_entities. Pass the id of the entity that was absorbed, " +
-        "not the survivor.",
+        "not the survivor. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         entity_id: z.string().min(1).describe("The entity that was merged away."),
       },
@@ -534,7 +548,9 @@ export function registerEntitiesTools(server: McpServer, backend: BrainBackend):
         "Tombstone an entity so it stops appearing in listings and traversals. " +
         "Soft: rows that referenced it still refer to something that exists. If " +
         "the entity is a duplicate rather than a mistake, merge_entities keeps " +
-        "its mentions instead of stranding them.",
+        "its mentions instead of stranding them. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         entity_id: z.string().min(1).describe("The entity to tombstone."),
         reason: z.string().optional().describe("Why. Kept on the tombstone record."),

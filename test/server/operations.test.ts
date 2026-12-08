@@ -121,6 +121,7 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
       subject: "e-1",
       predicate: "prefers",
       object: { kind: "value", value: { type: "text", value: "dark roast" } },
+      evidence: ["42"],
     },
   ],
   [

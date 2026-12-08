@@ -3,9 +3,8 @@
  * them, and writing them back.
  *
  * Authoring is here because a graph an agent can only read is a graph it
- * cannot correct. `supersede_statement` is the one that carries the product
- * claim: it keeps the old version and the link to it, so "what did we believe
- * last week" survives the correction, where an overwrite would not.
+ * cannot correct. A created space accepts only the create tools; it refuses
+ * every supersede, delete and retract.
  *
  * Registered onto a server built in `../index.ts`; see that file for why the
  * surface is shaped this way and which operations are deliberately absent.
@@ -15,7 +14,13 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok } from "../result.js";
-import { cursor, includeTombstoned, unixNanos } from "../schema.js";
+import {
+  claimEvidence,
+  cursor,
+  endUserSubject,
+  includeTombstoned,
+  unixNanos,
+} from "../schema.js";
 
 /**
  * A statement's object, in the tagged shape the contract uses on both sides.
@@ -97,10 +102,6 @@ const statementFields = {
     .nonnegative()
     .optional()
     .describe("Session to attribute it to."),
-  evidence: z
-    .array(z.string())
-    .optional()
-    .describe("Memory ids this claim rests on (128-bit decimal strings)."),
 };
 
 /** The fields a typed edge is made of. Shared by create and supersede. */
@@ -149,14 +150,20 @@ const relationFields = {
         "it files the edge under session 0, the default. Leave it unset unless " +
         "a caller asked for the write to be attributed.",
     ),
-  evidence: z.array(z.string()).optional().describe("Memory ids this edge rests on."),
+  evidence: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Memory ids this edge rests on (128-bit decimal strings). On a created " +
+        "space this is REQUIRED: 1-8 ids of active memories.",
+    ),
   properties: z
     .string()
     .optional()
     .describe(
       "Opaque bytes the server stores and never interprets, hex-encoded " +
-        "lowercase — NOT a JSON object. There is nothing useful to put here " +
-        "unless you were handed the bytes; omit it.",
+        "lowercase — NOT a JSON object. Refused on a created space. There is " +
+        "nothing useful to put here unless you were handed the bytes; omit it.",
     ),
 };
 
@@ -395,12 +402,21 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         "one. Use when the user states a fact outright. Both temporal fields " +
         "are worth getting right: event_at is when the thing HAPPENED, " +
         "valid_from/valid_to are when the claim is held to be true — a meeting " +
-        "held Monday and learned about Tuesday has different values for each.",
-      inputSchema: statementFields,
+        "held Monday and learned about Tuesday has different values for each. " +
+        "On a space `evidence` is required: `remember` the fact first and cite " +
+        "that memory id.",
+      inputSchema: {
+        ...statementFields,
+        evidence: claimEvidence.describe(
+          "1-8 distinct ids of active memories this claim rests on (128-bit " +
+            "decimal strings). Required on a space.",
+        ),
+        end_user_subject: endUserSubject.optional(),
+      },
     },
-    async (args) => {
+    async ({ end_user_subject, ...body }) => {
       try {
-        return ok(await backend.createStatement(args));
+        return ok(await backend.createStatement(body, end_user_subject));
       } catch (err) {
         return fail(err);
       }
@@ -416,14 +432,20 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Supersede statement",
       description:
-        "Replace a claim with a corrected one. BOTH survive, linked, and the " +
-        "new one becomes current — this is almost always the right way to " +
-        'correct something, because it keeps "what changed and when" ' +
-        'answerable. Example: "Priya owns billing" superseded by "Raj owns ' +
-        'billing". Send every field of the replacement; this is not a patch.',
+        "Replace a claim with a corrected one. BOTH survive, " +
+        'linked, and the new one becomes current, so "what changed and when" ' +
+        'stays answerable. Example: "Priya owns billing" superseded by "Raj ' +
+        'owns billing". Send every field of the replacement; this is not a ' +
+        "patch. " +
+        "Refused on a created space: correct a claim there by storing the " +
+        "corrected fact with `remember` or asserting it with `create_statement`.",
       inputSchema: {
         statement_id: z.string().min(1).describe("The claim being replaced."),
         ...statementFields,
+        evidence: z
+          .array(z.string())
+          .optional()
+          .describe("Memory ids this claim rests on (128-bit decimal strings)."),
       },
     },
     async ({ statement_id, ...body }) => {
@@ -444,10 +466,11 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Delete statement",
       description:
-        "Soft-tombstone a claim: the row survives for audit and stops being " +
-        "returned. Use when the claim should not have been recorded at all. " +
-        "To CORRECT a claim use `supersede_statement`, which keeps the chain; " +
-        "to destroy the content itself use `retract_statement`.",
+        "Soft-tombstone a claim: the row survives for audit and " +
+        "stops being returned. To CORRECT a claim use `supersede_statement` " +
+        "where it is accepted; to destroy the content use `retract_statement`. " +
+        "Refused on a created space: correct a claim there by storing the " +
+        "corrected fact with `remember` or asserting it with `create_statement`.",
       inputSchema: {
         statement_id: z.string().min(1).describe("The claim to tombstone."),
         reason: retireReason,
@@ -483,8 +506,10 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         "`get_statement` and `list_statements` until it runs — and on most deployments it never runs. " +
         "Therefore, do NOT use this to remove a leaked secret or satisfy a deletion request: the " +
         "wire protocol has no immediate-erasure path by design; operator tooling against the store itself is required. " +
-        "Prefer `delete_statement` (keeps an audit row) or `supersede_statement` (keeps the chain), because " +
-        'retract destroys the history that makes "what changed" answerable.',
+        "Needs a key with the resolve permission. Where they are accepted, prefer `delete_statement` (keeps an " +
+        "audit row) or `supersede_statement` (keeps the chain). " +
+        "Refused on a created space: correct a claim there by storing the " +
+        "corrected fact with `remember` or asserting it with `create_statement`.",
       inputSchema: {
         statement_id: z.string().min(1).describe("The claim to retract."),
         reason: retireReason,
@@ -516,13 +541,16 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       description:
         "Assert a typed edge between two entities. The relation type is " +
         "`namespace:name` — a bare name is rejected — and must already be " +
-        "declared in the schema; check get_schema if a call is refused. For " +
-        "an untyped association between two MEMORIES, use `link` instead.",
-      inputSchema: relationFields,
+        "declared in the schema; check get_schema if a call is refused. On a " +
+        "created space `evidence` must name 1-8 active memory ids (an id that " +
+        "is not active is a 400 on `evidence`, not a 404) and " +
+        "`properties` is refused. For an untyped association between two " +
+        "MEMORIES, use `link` instead.",
+      inputSchema: { ...relationFields, subject: endUserSubject.optional() },
     },
-    async (args) => {
+    async ({ subject, ...body }) => {
       try {
-        return ok(await backend.createRelation(args));
+        return ok(await backend.createRelation(body, subject));
       } catch (err) {
         return fail(err);
       }
@@ -538,9 +566,11 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Supersede relation",
       description:
-        "Replace an edge with a corrected one, keeping the chain. Send every " +
-        "field: the replacement is whole, and its properties blob REPLACES the " +
-        "old one rather than merging into it.",
+        "Replace an edge with a corrected one, keeping the chain. " +
+        "Send every field: the replacement is whole, and its properties blob " +
+        "REPLACES the old one rather than merging into it. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         relation_id: z.string().min(1).describe("The edge being replaced."),
         ...relationFields,
@@ -565,9 +595,10 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       title: "Delete relation",
       description:
         "Tombstone a typed edge BETWEEN ENTITIES. Traversals stop crossing " +
-        "it. If the edge is merely out of date, supersede_relation keeps the " +
-        "history; to remove an untyped edge between two MEMORIES, use " +
-        "`unlink`.",
+        "it; supersede_relation keeps the history instead. To " +
+        "remove an untyped edge between two MEMORIES, use `unlink`. " +
+        "Refused on a created space, where the graph is written only by " +
+        "extraction, `create_entity` and `create_relation`.",
       inputSchema: {
         relation_id: z.string().min(1).describe("The edge to tombstone."),
         reason: retireReason,

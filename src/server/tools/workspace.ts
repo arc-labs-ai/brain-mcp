@@ -88,7 +88,7 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       description:
         "Retire a session. Soft by default, which leaves its memories in " +
         "place and only stops the session being listed. `hard` erases it, and " +
-        "has to be asked for by name.",
+        "has to be asked for by name. Refused on a created space.",
       inputSchema: {
         session_id: z.number().int().nonnegative().describe("The session to retire."),
         hard: z
@@ -116,7 +116,8 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       title: "List spaces",
       description:
         "The spaces this credential can see, with when each was last active. " +
-        "Use whoami to find out which one you are writing to.",
+        "Reads namespace data, not space memories, so it can be empty while " +
+        "your space exists; `whoami` is the check for which space you write to.",
       inputSchema: {
         limit: z.number().int().min(1).max(200).optional().describe("Page size."),
       },
@@ -140,15 +141,13 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Provision this space",
       description:
-        "Make sure THIS caller's space exists, and report its stats. It " +
-        "takes no name and creates no other space: which space you are in is " +
-        "decided by the key you connect with, so this provisions the one " +
-        "`whoami` already reports and nothing else. Idempotent — calling it " +
-        "for a space that exists succeeds with `created: false`, which is " +
-        "the field that tells you which happened. Useful on first run, and " +
-        "to read `memory_count` / `session_count` for the current space. To " +
-        "get a DIFFERENT space you need a key bound to it; that is issued " +
-        "outside this server. A space is an isolation boundary — memories in " +
+        "Make sure the space this connection addresses exists, and report its " +
+        "stats. It takes no name: the space is the key's own, or the one the " +
+        "MCP client names with `X-Brain-Space` (`BRAIN_SPACE` on stdio), the " +
+        "one `whoami` reports. A key allowed to create spaces creates one on " +
+        "first use, so this is rarely needed. Idempotent — `created: false` " +
+        "means it already existed; it also reads `memory_count` / " +
+        "`session_count`. A space is an isolation boundary — memories in " +
         "one are not recalled from another — which makes it the right split " +
         "for separate tenants or environments and the wrong one for grouping " +
         "a conversation's writes, where `create_session` is what you want.",
@@ -182,11 +181,11 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Erase this workspace",
       description:
-        "Erase THIS caller's whole workspace: every memory in it, and the " +
-        "entities, statements and relations derived from them. There is no " +
-        "soft mode and nothing restores it. It takes no name and cannot " +
-        "reach another space — which space you are in is decided by the key " +
-        "you connect with, the one `whoami` reports. `confirm_space_id` is " +
+        "Erase this connection's whole space: every memory in it, and the " +
+        "entities, statements and relations derived from them. " +
+        "Refused on a created space. There is no " +
+        "soft mode and nothing restores it. It takes no name and erases only " +
+        "the space `whoami` reports. `confirm_space_id` is " +
         "REQUIRED and must equal that space's id: read it with `whoami` " +
         "immediately before calling this, and pass it through unchanged. A " +
         "value that does not match is refused and deletes nothing, which is " +

@@ -74,6 +74,11 @@ const GATEWAY_CODES: ReadonlyArray<[code: string, status: number]> = [
   ["server.timeout", 504],
   ["server.error", 500],
   ["not_implemented", 501],
+  ["scope.space_required", 400],
+  ["scope.space_forbidden", 403],
+  ["scope.space_invalid", 400],
+  ["space.not_found", 404],
+  ["space.limit_reached", 403],
 ];
 
 const EDGE_CODES: ReadonlyArray<[code: string, status: number]> = [
@@ -130,6 +135,9 @@ describe("fail() error contract", () => {
       "twenty-six": 26,
       "twenty-seven": 27,
       "twenty-eight": 28,
+      "twenty-nine": 29,
+      thirty: 30,
+      "thirty-one": 31,
     };
     const m = /All ([\w-]+) codes \*\*either backend\*\* can emit/.exec(readme);
     expect(
@@ -240,6 +248,121 @@ describe("fail() error contract", () => {
     expect(text).not.toContain("Settings → Providers");
   });
 
+  it("tells the agent a missing space is created on first use, else to ask the user", () => {
+    const message =
+      "space not found: this space was never created; create it with SPACE_CREATE first";
+    for (const [status, body] of [
+      [400, wire("bad_request", message)],
+      [400, problem("validation.failed", 400, message)],
+      [404, problem("space.not_found", 404, "space not found")],
+    ] as const) {
+      const text = textOf(new BackendError(status, body));
+      expect(text).toMatch(/^retry: no\b/m);
+      expect(text).toMatch(/^fix: .*created on first use/m);
+      expect(text).toMatch(/^fix: .*Ask the user/m);
+    }
+  });
+
+  it("gives a claim edit refused on a space the correction recipe", () => {
+    for (const message of [
+      "ENTITY_UPDATE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
+      "STATEMENT_SUPERSEDE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+      "STATEMENT_DELETE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+    ]) {
+      const text = textOf(new BackendError(400, wire("bad_request", message)));
+      expect(text, message).toMatch(/^retry: no\b/m);
+      expect(text, message).toContain("`remember` the corrected fact");
+      expect(text, message).toContain("`forget` the memory that states the wrong one");
+      expect(text, message).toContain("`create_statement` with `evidence`");
+      expect(
+        text.split("\n").find((l) => l.startsWith("fix:")),
+        message,
+      ).not.toMatch(/supersede/i);
+      expect(text, message).not.toContain("Re-read the tool's schema");
+    }
+  });
+
+  it("says a space-wide operation is unavailable on spaces, with no correction advice", () => {
+    for (const [op, tool] of [
+      ["SPACE_DELETE", "delete_space"],
+      ["SESSION_DELETE", "delete_session"],
+      ["ENCODE_VECTOR_DIRECT", "encode_vector"],
+    ] as const) {
+      const message = `${op} is not supported on an exact space`;
+      for (const body of [
+        wire("bad_request", message),
+        problem("validation.failed", 400, message),
+      ]) {
+        const text = textOf(new BackendError(400, body));
+        expect(text, op).toMatch(/^retry: no\b/m);
+        expect(text, op).toContain("unavailable on spaces");
+        expect(text, op).toContain(`\`${tool}\``);
+        expect(text, op).toContain("nothing was changed");
+        expect(text, op).not.toContain("`remember`");
+        expect(text, op).not.toContain("`forget`");
+        expect(text, op).not.toContain("create_statement");
+      }
+    }
+  });
+
+  it("tells a namespace-wide recall to drop scope namespace", () => {
+    const text = textOf(
+      new BackendError(400, wire("bad_request", "recall requires exactly one space")),
+    );
+    expect(text).toMatch(/^retry: no\b/m);
+    expect(text).toContain('Drop `scope: "namespace"`');
+    expect(text).not.toContain("`forget`");
+  });
+
+  it("names the narrower fix for relation properties and resolve-with-create", () => {
+    const props = textOf(
+      new BackendError(
+        400,
+        wire(
+          "bad_request",
+          "RELATION_CREATE properties are not supported on an exact space",
+        ),
+      ),
+    );
+    expect(props).toContain("without it");
+    expect(props).not.toContain("`forget`");
+    const resolve = textOf(
+      new BackendError(
+        400,
+        wire(
+          "bad_request",
+          "ENTITY_RESOLVE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
+        ),
+      ),
+    );
+    expect(resolve).toContain("`allow_create`");
+    expect(resolve).toContain("`create_entity`");
+    expect(resolve).not.toContain("`forget`");
+  });
+
+  it("tells a namespace key with no space to have the client name one", () => {
+    const text = textOf(new BackendError(400, problem("scope.space_required", 400)));
+    expect(text).toContain("code: scope.space_required http 400");
+    expect(text).toContain("`X-Brain-Space`");
+    expect(text).toContain("`BRAIN_SPACE`");
+  });
+
+  it("keeps generic argument guidance for other bad requests", () => {
+    const text = textOf(
+      new BackendError(400, wire("bad_request", "limit must be in 1..=100")),
+    );
+    expect(text).toContain("Re-read the tool's schema");
+    expect(text).not.toContain("create_space");
+  });
+
+  it("does not read a space phrase in a 5xx message as the space condition", () => {
+    const text = textOf(
+      new BackendError(502, wire("engine.error", "space not found while replaying")),
+    );
+    expect(text).toMatch(/^retry: maybe\b/m);
+    expect(text).not.toContain("create_space");
+  });
+
   it("reads a bare problem body as well as the wrapped one", () => {
     const text = textOf(new BackendError(404, JSON.stringify({ code: "not_found" })));
     expect(text).toContain("code: not_found http 404");
@@ -306,6 +429,8 @@ describe("fail() error contract", () => {
       "BRAIN_MCP_HOST",
       "BRAIN_MCP_REQUEST_TIMEOUT_MS",
       "BRAIN_MCP_OAUTH_ENABLED",
+      "BRAIN_SPACE",
+      "BRAIN_SUBJECT",
     ]);
 
     const invented = new Set<string>();

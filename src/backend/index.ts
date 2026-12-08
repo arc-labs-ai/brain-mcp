@@ -2,15 +2,16 @@
  * Thin HTTP client for the Brain REST surface (`/v1/*`).
  *
  * One instance per CALLER, not per process: the instance closes over the
- * credential the caller presented, and every request goes out as that
- * credential. The backend resolves identity from it — for an API key, the
- * (namespace, space) the key is bound to — so isolation between callers is the
- * backend's existing per-key scoping rather than anything this server decides.
+ * credential the caller presented and the scope the caller named, and every
+ * request goes out as that credential in that scope.
  *
- * That is why there are no scope headers here. The gateway reads
- * `x-brain-namespace` / `x-brain-space` only for console JWTs and ignores them
- * for API keys (`services/gateway/src/api/middleware/auth.rs`), so sending
- * them alongside a key was a no-op that read like isolation.
+ * The scope is two optional headers, sent on every request when set:
+ *
+ * - `x-brain-space` picks the space. A namespace-scoped key must name one on
+ *   every memory route; a space-scoped key may omit it or repeat its own space,
+ *   and any other value is refused by the gateway.
+ * - `x-brain-subject` names the end user a write is filed under. A tool that
+ *   takes its own `subject` sends that instead for its one call.
  */
 
 import type { Config } from "../config/index.js";
@@ -157,8 +158,9 @@ function compact(body: Record<string, unknown>): Record<string, unknown> {
  * Replace the raw embedding in an inspect response with a description of it.
  *
  * Measured against a live server, `artifact.vector` was 4,716 of 8,701
- * characters — 54% of the response — and it is 384 floats an agent can do
- * nothing with. Every `inspect_memory` call spent most of its context budget
+ * characters — 54% of the response — and it is a list of floats an agent can
+ * do nothing with. Its length is the embedding model's dimension, which varies
+ * by deployment. Every `inspect_memory` call spent most of its context budget
  * on noise. The shape and magnitude are kept, because "is there an embedding
  * and is it sane" is the only question the raw numbers could answer.
  */
@@ -180,7 +182,7 @@ function summariseArtifact(raw: MemoryInspectDto): InspectedMemory | MemoryInspe
     artifact: {
       ...(artifact as StageArtifactDto),
       vector: {
-        note: "embedding omitted — 384 floats are not actionable for an agent",
+        note: "embedding omitted — raw floats are not actionable for an agent; `dimensions` is the embedding model's size",
         dimensions: vector.length,
         magnitude: Number(Math.sqrt(sumSquares).toFixed(4)),
       },
@@ -203,7 +205,8 @@ export interface RememberOptions {
   session?: number;
   /** When the remembered thing happened, as opposed to when it was stored. */
   occurred_at_unix_nanos?: number;
-  /** The end user this write is filed under, sent as `x-brain-subject`.
+  /** The end user this write is filed under, sent as `x-brain-subject` in
+   *  place of the caller's scope subject.
    *
    *  Brain seals each subject's entity names under that subject's own data
    *  key, so a write naming no subject has nothing to record names under:
@@ -222,7 +225,7 @@ export interface RecallOptions {
   max_results?: number;
   /** Narrow the cue to claims about one subject. */
   subject?: string;
-  /** `space` (default, the caller's own) or `namespace` (every space in it). */
+  /** `space` (default, the addressed space); `namespace` is refused on a space. */
   scope?: string;
   /** Return the read-pipeline trace. Large — it grows with the space, not with
    *  `max_results`. */
@@ -369,6 +372,17 @@ export interface SchemaOptions {
   allow_breaking?: boolean;
 }
 
+/**
+ * The space and end user a caller addresses, forwarded as `x-brain-space` and
+ * `x-brain-subject`. Both are optional: a space-scoped key needs neither.
+ */
+export interface RequestScope {
+  /** A space slug or space UUID. */
+  space?: string;
+  /** The end user writes are filed under. */
+  subject?: string;
+}
+
 export class BrainBackend {
   /**
    * @param cfg   Process-wide settings: where the backend is, how long to wait.
@@ -376,10 +390,12 @@ export class BrainBackend {
    *   `Authorization`. Never read from the environment on the HTTP path — a
    *   server-held fallback is ambient authority, and one misconfigured
    *   deployment would put every anonymous caller in that key's workspace.
+   * @param scope The space and end user every request addresses.
    */
   constructor(
     private readonly cfg: Config,
     private readonly credential: string,
+    private readonly scope: RequestScope = {},
   ) {}
 
   /** Ingest text as a memory in the caller's workspace. */
@@ -395,7 +411,7 @@ export class BrainBackend {
         session: opts.session,
         occurred_at_unix_nanos: opts.occurred_at_unix_nanos,
       }),
-      opts.subject === undefined ? undefined : { "x-brain-subject": opts.subject },
+      opts.subject,
     );
   }
 
@@ -577,6 +593,7 @@ export class BrainBackend {
     entityTypeId: number,
     canonicalName: string,
     aliases?: string[],
+    subject?: string,
   ): Promise<RouteResponse<"POST /v1/entities">> {
     return this.request(
       "POST",
@@ -586,6 +603,7 @@ export class BrainBackend {
         canonical_name: canonicalName,
         aliases,
       }),
+      subject,
     );
   }
 
@@ -849,8 +867,9 @@ export class BrainBackend {
    *  bi-temporal data stops being bi-temporal. */
   async createStatement(
     body: StatementBody,
+    subject?: string,
   ): Promise<RouteResponse<"POST /v1/statements">> {
-    return this.request("POST", "/v1/statements", body);
+    return this.request("POST", "/v1/statements", body, subject);
   }
 
   /** Replace a claim with a revised one, keeping both and the link between
@@ -910,8 +929,11 @@ export class BrainBackend {
   // ---------------------------------------------------------------------
 
   /** Assert a typed edge between two entities. */
-  async createRelation(body: RelationBody): Promise<RouteResponse<"POST /v1/relations">> {
-    return this.request("POST", "/v1/relations", body);
+  async createRelation(
+    body: RelationBody,
+    subject?: string,
+  ): Promise<RouteResponse<"POST /v1/relations">> {
+    return this.request("POST", "/v1/relations", body, subject);
   }
 
   /** Replace an edge with a revised one, keeping the chain. */
@@ -1185,10 +1207,7 @@ export class BrainBackend {
     try {
       res = await fetch(`${this.cfg.backendUrl}${path}`, {
         method: "GET",
-        headers: {
-          authorization: `Bearer ${this.credential}`,
-          accept: "text/event-stream",
-        },
+        headers: this.headers("text/event-stream"),
         signal: controller.signal,
       });
     } catch (err) {
@@ -1258,18 +1277,30 @@ export class BrainBackend {
     return { events, last_lsn: lastLsn, truncated };
   }
 
+  /**
+   * The headers every request carries: the caller's credential, and the
+   * caller's space and subject when set. `subject` replaces the scope subject
+   * for one call.
+   */
+  private headers(accept: string, subject?: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.credential}`,
+      accept,
+    };
+    if (this.scope.space !== undefined) headers["x-brain-space"] = this.scope.space;
+    const filedUnder = subject ?? this.scope.subject;
+    if (filedUnder !== undefined) headers["x-brain-subject"] = filedUnder;
+    return headers;
+  }
+
   private async request<T>(
     method: string,
     path: string,
     body: unknown,
-    extraHeaders?: Record<string, string>,
+    subject?: string,
   ): Promise<T> {
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.credential}`,
-      accept: "application/json",
-    };
+    const headers = this.headers("application/json", subject);
     if (body !== undefined) headers["content-type"] = "application/json";
-    if (extraHeaders !== undefined) Object.assign(headers, extraHeaders);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.cfg.requestTimeoutMs);

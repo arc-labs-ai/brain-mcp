@@ -87,11 +87,22 @@ const RETRY_TEXT: Record<Retry, string> = {
   once: "maybe — retry once; if it repeats, the cause is not transient",
 };
 
+/** A space Brain does not hold, under either backend's wording. */
+const SPACE_NOT_FOUND = {
+  retry: "never" as Retry,
+  fix:
+    "this space does not exist yet. A space is created on first use when " +
+    "the key allows it, so this key may not create one. Ask the user which " +
+    "existing space to use, or to create this one, and do not retry until " +
+    "they answer.",
+};
+
 /**
  * Guidance per problem code, across BOTH backends.
  *
  * `brain-edge` (`src/error/mod.rs`) emits twelve codes; the gateway
- * (`services/gateway/src/error/api_error.rs`) emits eighteen. Only
+ * (`services/gateway/src/error/api_error.rs`) emits twenty-three, five of
+ * them for the space a key addresses. Only
  * `engine.error`, `engine.unavailable` and `llm_credential.missing` are
  * shared, so a table built from one backend leaves the other almost entirely
  * unrecognised. This is the agent-facing half of both contracts: a code added
@@ -152,9 +163,9 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
     retry: "never",
     fix:
       "this workspace has no LLM provider key configured. Brain extracts " +
-      "typed facts and generates retrieval questions on every write, both " +
-      "of which need a provider key, so it refuses the write rather than " +
-      "saving text it cannot ground. Retrying will not help, and neither " +
+      "typed facts on every write, which needs a provider key, so it " +
+      "refuses the write rather than saving text it cannot ground. " +
+      "Retrying will not help, and neither " +
       "will rephrasing: a workspace admin needs to add an OpenAI or " +
       "Anthropic key in the Arc Labs dashboard under Settings → Providers.",
   },
@@ -279,6 +290,37 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
       "the gateway gave up waiting on a downstream. A write may or may not " +
       "have landed — read before writing again.",
   },
+  "scope.space_required": {
+    retry: "never",
+    fix:
+      "this key addresses a whole namespace, so every call must name a " +
+      "space. The MCP client names it: the `X-Brain-Space` header over HTTP, " +
+      "`BRAIN_SPACE` on stdio. Ask the user which space to use and to add it " +
+      "to the client's configuration.",
+  },
+  "scope.space_forbidden": {
+    retry: "never",
+    fix:
+      "this key is bound to one space and the client named a different one " +
+      "with `X-Brain-Space` (`BRAIN_SPACE` on stdio). Ask the user to remove " +
+      "that setting or set it to the key's own space; `whoami` reports it.",
+  },
+  "scope.space_invalid": {
+    retry: "never",
+    fix:
+      "the space the client names with `X-Brain-Space` (`BRAIN_SPACE` on " +
+      "stdio) is neither a space UUID nor a valid slug: 1-63 characters of " +
+      "lowercase a-z, 0-9, `-`, `.` or `_`, starting with a letter or digit. " +
+      "Ask the user to correct it in the client's configuration.",
+  },
+  "space.not_found": SPACE_NOT_FOUND,
+  "space.limit_reached": {
+    retry: "never",
+    fix:
+      "the namespace already holds as many spaces as its plan allows, so " +
+      "this one cannot be created. Ask the user to use an existing space or " +
+      "raise the limit in the dashboard.",
+  },
   "server.error": {
     retry: "once",
     fix:
@@ -286,6 +328,79 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
       "below when reporting it.",
   },
 };
+
+const NO_WAY_HERE =
+  "No argument change makes it succeed; tell the user it cannot be done here.";
+
+/** A space operation the space does not offer: nothing to correct or retry. */
+function unavailableOnSpaces(what: string): { retry: Retry; fix: string } {
+  return {
+    retry: "never",
+    fix: `${what} is unavailable on spaces, and nothing was changed. ${NO_WAY_HERE}`,
+  };
+}
+
+/**
+ * Guidance keyed on the backend's message, for conditions Brain reports only
+ * through an argument-error code (`bad_request` on the edge,
+ * `validation.failed` or `request.malformed` on the gateway) whose message is
+ * the sole thing that names the condition. Consulted for 4xx responses only,
+ * before the per-code table. Matched on fixed lowercase phrases Brain emits;
+ * the first match wins, so a specific operation precedes the generic refusal.
+ */
+const MESSAGE_GUIDANCE: ReadonlyArray<{ phrase: string; retry: Retry; fix: string }> = [
+  {
+    phrase: "recall requires exactly one space",
+    retry: "never",
+    fix:
+      'recall reads one space at a time. Drop `scope: "namespace"` (leave ' +
+      "`scope` unset) and call `recall` again.",
+  },
+  { phrase: "space not found", ...SPACE_NOT_FOUND },
+  {
+    phrase: "space_delete is not supported on an exact space",
+    ...unavailableOnSpaces("Erasing a whole space (`delete_space`)"),
+  },
+  {
+    phrase: "session_delete is not supported on an exact space",
+    ...unavailableOnSpaces("Deleting a session (`delete_session`)"),
+  },
+  {
+    phrase: "encode_vector_direct is not supported on an exact space",
+    ...unavailableOnSpaces("Storing a caller-computed embedding (`encode_vector`)"),
+  },
+  {
+    phrase: "relation_create properties are not supported on an exact space",
+    retry: "never",
+    fix: "a space stores no relation `properties`. Call `create_relation` again without it.",
+  },
+  {
+    phrase: "entity_resolve is not supported on an exact space",
+    retry: "never",
+    fix:
+      "`resolve_entity` cannot create on a space. Resolve without " +
+      "`allow_create`, and call `create_entity` when nothing matches.",
+  },
+  {
+    phrase: "not supported on an exact space",
+    retry: "never",
+    fix:
+      "a space does not edit stored claims or entities in place. To correct " +
+      "a fact: (1) `remember` the corrected fact as one self-contained " +
+      "sentence; (2) `forget` the memory that states the wrong one (find it " +
+      "with `recall`); (3) optionally `create_statement` with `evidence` " +
+      "citing the new memory id.",
+  },
+];
+
+function fromMessage(
+  status: number,
+  problem: Problem | undefined,
+): { retry: Retry; fix: string } | undefined {
+  if (problem === undefined || status < 400 || status >= 500) return undefined;
+  const message = problem.message.toLowerCase();
+  return MESSAGE_GUIDANCE.find((g) => message.includes(g.phrase));
+}
 
 /**
  * Codes are absent on failures this client mints itself (it never reached a
@@ -339,7 +454,8 @@ export function fail(err: unknown): CallToolResult {
 
   const problem = parseProblem(err.body);
   const known = problem === undefined ? undefined : PROBLEMS[problem.code];
-  const { retry, fix } = known ?? fromStatus(err.status);
+  const { retry, fix } =
+    fromMessage(err.status, problem) ?? known ?? fromStatus(err.status);
 
   // An unrecognised code is still worth naming: it tells whoever reads the
   // transcript that the edge grew a code this server has not been taught.

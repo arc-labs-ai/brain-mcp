@@ -108,6 +108,8 @@ Liveness: `curl -fsS localhost:3333/healthz`.
 |---|---|---|---|
 | `BRAIN_MCP_BACKEND_URL` | no | `https://api.stg.arc-labs.ai` | Brain REST base URL (gateway or brain-edge). |
 | `BRAIN_MCP_API_KEY` | stdio only | — | The caller's Brain key. Required with `--stdio`; **ignored** over HTTP, where each request carries its own. |
+| `BRAIN_SPACE` | stdio, namespace keys | — | The space every call addresses (slug or UUID), sent as `X-Brain-Space`. A namespace-scoped key must set it; a space-scoped key may leave it unset. **Ignored** over HTTP. |
+| `BRAIN_SUBJECT` | no | — | The end user writes are filed under (≤256 bytes), sent as `X-Brain-Subject`. Without one Brain keeps the text and discards the extracted graph. **Ignored** over HTTP. |
 | `BRAIN_MCP_STDIO` | no | `false` | Serve MCP over stdin/stdout instead of HTTP (same as `--stdio`). The port/host settings are unused in that mode. |
 | `BRAIN_MCP_PORT` | no | `3333` | Listen port (HTTP only). |
 | `BRAIN_MCP_HOST` | no | `0.0.0.0` | Bind interface. |
@@ -158,40 +160,50 @@ local name, such as `prefers`; its qualified form must name your own
 namespace. A foreign prefix or more than one `:` is refused with an
 invalid-request error.
 
+On a created space the graph is written only by extraction, `create_entity`
+and `create_relation`: entity updates, renames, merges, unmerges and deletes,
+relation supersedes and deletes, statement supersedes, deletes and retracts,
+`delete_space`, `delete_session` and `encode_vector` are refused with
+`is not supported on an exact space`. Nothing is superseded automatically; to
+correct a fact, `remember` the corrected one, `forget` the memory that states
+the wrong one, and optionally `create_statement` citing the new memory as
+`evidence`. A space that does not exist is created on first use when the key
+allows it.
+
 **Memory** — The core loop. Most agents only ever call the first three.
 
 | Tool | Args | What it does |
 |---|---|---|
-| `remember` | `content` | Store a fact, event, or conversation turn. Brain extracts typed facts and supersedes stale ones automatically. Returns the memory id. |
-| `recall` | `query`, `max_results?` | Retrieve the current, consistent truth against a query. Returns an answer shape (single / many / none) with evidence and confidence — stale and contradicted facts are already resolved server-side. |
-| `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. |
-| `list_memories` | `limit?`, `cursor?` | Page through what is stored, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
+| `remember` | `content` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `subject?` names the end user it is filed under. Returns the memory id. |
+| `recall` | `query`, `max_results?` | Retrieve the memories that answer a query, ranked by similarity. An old fact and its correction can both appear. |
+| `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. The second half of correcting a fact, after `remember`ing the corrected one. |
+| `list_memories` | `limit?`, `cursor?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
 | `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |
-| `materialize_directives` | `top_k?`, `min_confidence?`, `categories?` | Render this workspace's learned standing instructions into a system-prompt block, with the statement ids behind each line. Call it once at the start of a session rather than recalling directives one at a time. |
-| `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import, or a migration off another store. A vector from a different embedder is refused rather than stored as noise. |
+| `materialize_directives` | `top_k?`, `min_confidence?`, `categories?` | Render this workspace's learned standing instructions into a system-prompt block, with the statement ids behind each line. Call it once at the start of a session rather than recalling directives one at a time. Reads namespace data, not space memories. |
+| `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import, or a migration off another store. A vector from a different embedder is refused rather than stored as noise. Refused on a created space. |
 
 **Reasoning** — Ask Brain to plan or answer over what it knows.
 
 | Tool | Args | What it does |
 |---|---|---|
-| `plan` | `start`, `goal`, `max_steps?` | Find a route from a start state to a goal across what is known. Use for 'how do we get from here to there' questions; it reasons over stored facts rather than inventing steps. |
-| `reason` | `observation` | Infer what follows from an observation, given what is already known. Use to check an implication before acting on it. |
+| `plan` | `start`, `goal`, `max_steps?` | Find a route from a start state to a goal across what is known. Use for 'how do we get from here to there' questions; it reasons over stored facts rather than inventing steps. Reads namespace data, not space memories. |
+| `reason` | `observation` | Infer what follows from an observation, given what is already known. Use to check an implication before acting on it. Reads namespace data, not space memories. |
 
 **Entities** — The typed entity layer. `entity_type_id` comes from `get_schema`.
 
 | Tool | Args | What it does |
 |---|---|---|
-| `create_entity` | `entity_type_id`, `canonical_name` | Declare an entity of a known type. Creating one that already exists under the same name is a conflict, not a silent no-op — resolve_entity first if you are unsure. |
+| `create_entity` | `entity_type_id`, `canonical_name`, `aliases?`, `subject?` | Declare an entity of a known type. Creating one whose name already exists returns the existing entity's id — no conflict and no duplicate. |
 | `list_entities` | `entity_type_id`, `limit?`, `cursor?` | Entities of one type. The type is required — listing across every type is refused rather than silently paged. |
 | `resolve_entity` | `candidate_name` | Map a surface form ('the Acme account', 'Priya') to the entity it refers to, or report no match. Use before creating, and before assuming two mentions are the same thing. |
 | `get_entity` | `entity_id` | One entity by id, with its canonical name, type and attributes. |
 | `traverse_entity` | `entity_id`, `depth?`, `limit?` | Walk outward from an entity along its relations. Use to answer 'what is connected to this, and how' without pulling the whole graph. |
 | `entity_relations` | `entity_id`, `limit?`, `cursor?` | The relations attached to one entity, without walking further out. |
-| `update_entity` | `entity_id`, `canonical_name`, `aliases?`, `attributes?` | Replace an entity's fields **wholesale** — omitting `aliases` clears them. Read with `get_entity` first. For a name change prefer `rename_entity`. |
-| `rename_entity` | `entity_id`, `new_canonical_name`, `move_to_alias?` | Give an entity a new canonical name, keeping the old one as an alias by default — that alias is how a mention in older text still resolves. |
-| `merge_entities` | `survivor_entity_id`, `merged_entity_id`, `confidence?`, `reason?` | Fold a duplicate into the entity that remains. The direction is not symmetric; `unmerge_entity` is the way back. |
-| `unmerge_entity` | `entity_id` | Pull an entity back out of the survivor it was merged into. Pass the absorbed id, not the survivor's. |
-| `delete_entity` | `entity_id`, `reason?` | Tombstone an entity. If it is a duplicate rather than a mistake, `merge_entities` keeps its mentions instead of stranding them. |
+| `update_entity` | `entity_id`, `canonical_name`, `aliases?`, `attributes?` | Refused on a created space. Elsewhere, replace an entity's fields **wholesale** — omitting `aliases` clears them. Read with `get_entity` first. For a name change prefer `rename_entity`. |
+| `rename_entity` | `entity_id`, `new_canonical_name`, `move_to_alias?` | Refused on a created space. Elsewhere, give an entity a new canonical name, keeping the old one as an alias by default — that alias is how a mention in older text still resolves. |
+| `merge_entities` | `survivor_entity_id`, `merged_entity_id`, `confidence?`, `reason?` | Refused on a created space. Elsewhere, fold a duplicate into the entity that remains. The direction is not symmetric; `unmerge_entity` is the way back. |
+| `unmerge_entity` | `entity_id` | Refused on a created space. Elsewhere, pull an entity back out of the survivor it was merged into. Pass the absorbed id, not the survivor's. |
+| `delete_entity` | `entity_id`, `reason?` | Refused on a created space. Elsewhere, tombstone an entity. If it is a duplicate rather than a mistake, `merge_entities` keeps its mentions instead of stranding them. |
 
 **Graph** — Typed relations between entities.
 
@@ -209,13 +221,13 @@ invalid-request error.
 | `get_statement` | `statement_id` | One statement by id, with the memory it came from. |
 | `get_relation` | `relation_id` | One relation by id, with its endpoints and type. |
 | `statement_history` | `statement_id` | The full supersession chain, oldest to newest. Reach for it when a recall and a statement disagree: recall ranks by similarity, so a superseded claim can outrank the one that replaced it. |
-| `create_statement` | `kind`, `subject`, `predicate`, `object`, `confidence?`, `event_at_unix_nanos?`, `valid_from_unix_nanos?`, `valid_to_unix_nanos?`, `session_id?`, `evidence?` | Assert a claim directly instead of waiting for extraction. `event_at` is when it HAPPENED; `valid_from`/`valid_to` are when the claim is held true. |
-| `supersede_statement` | `statement_id` + every `create_statement` field | Replace a claim with a corrected one, keeping both and the link between them. The right tool when something changed — not `delete_statement`, which loses the history of having believed it. |
-| `delete_statement` | `statement_id`, `reason?`, `message?` | Soft-tombstone a claim; the row survives for audit. |
-| `retract_statement` | `statement_id`, `reason?`, `message?` | Marks the claim for a reclamation worker that is off by default, so it is not an erasure path. |
-| `create_relation` | `relation_type`, `from_entity`, `to_entity`, `confidence?`, `valid_from_unix_nanos?`, `valid_to_unix_nanos?`, `session_id?`, `evidence?`, `properties?` | Assert a typed edge between two entities. For an untyped edge between two **memories**, use `link`. |
-| `supersede_relation` | `relation_id` + every `create_relation` field | Replace an edge with a corrected one, keeping the chain. `properties` is replaced, not merged. |
-| `delete_relation` | `relation_id`, `reason?` | Tombstone a typed edge. Traversals stop crossing it. |
+| `create_statement` | `kind`, `subject`, `predicate`, `object`, `confidence?`, `event_at_unix_nanos?`, `valid_from_unix_nanos?`, `valid_to_unix_nanos?`, `session_id?`, `evidence`, `end_user_subject?` | Assert a claim directly instead of waiting for extraction. `evidence` is 1-8 distinct memory ids and required. `event_at` is when it HAPPENED; `valid_from`/`valid_to` are when the claim is held true. `end_user_subject` is sent as `X-Brain-Subject` (`subject` is the claim's entity). |
+| `supersede_statement` | `statement_id` + every `create_statement` field | Refused on a created space, where a corrected fact is stored with `remember` or `create_statement`. Elsewhere, replace a claim with a corrected one, keeping both and the link between them. |
+| `delete_statement` | `statement_id`, `reason?`, `message?` | Refused on a created space. Elsewhere, soft-tombstone a claim; the row survives for audit. |
+| `retract_statement` | `statement_id`, `reason?`, `message?` | Marks the claim for a reclamation worker that is off by default, so it is not an erasure path. Refused on a created space; needs a key with the resolve permission elsewhere. |
+| `create_relation` | `relation_type`, `from_entity`, `to_entity`, `confidence?`, `valid_from_unix_nanos?`, `valid_to_unix_nanos?`, `session_id?`, `evidence?`, `properties?`, `subject?` | Assert a typed edge between two entities. On a created space `evidence` must name 1-8 active memory ids and `properties` is refused. For an untyped edge between two **memories**, use `link`. |
+| `supersede_relation` | `relation_id` + every `create_relation` field | Refused on a created space. Elsewhere, replace an edge with a corrected one, keeping the chain. `properties` is replaced, not merged. |
+| `delete_relation` | `relation_id`, `reason?` | Refused on a created space. Elsewhere, tombstone a typed edge; traversals stop crossing it. |
 
 **Schema** — Declare the entity and relation types this namespace uses.
 
@@ -235,7 +247,7 @@ invalid-request error.
 | Tool | Args | What it does |
 |---|---|---|
 | `explain_query` | `text` | The plan for a query and its estimated cost, **without running it**. Use when a recall was slow or empty and you want to know why before retrying. |
-| `trace_query` | `text` | Runs the query and reports what each stage actually cost. Note that it RUNS — it is not the free counterpart to `explain_query`. |
+| `trace_query` | `text` | Runs the query and reports what each stage actually cost. Note that it RUNS — it is not the free counterpart to `explain_query`. Reads namespace data, not space memories. |
 
 **Workspace** — Sessions and spaces.
 
@@ -243,10 +255,10 @@ invalid-request error.
 |---|---|---|
 | `create_session` | `session_id`, `title?` | Provision a session so one conversation's memories can be told from another's. The id is yours to choose and the call is idempotent on it. |
 | `list_sessions` | `limit?` | The sessions in this workspace. |
-| `delete_session` | `session_id`, `hard?` | Retire a session. Soft by default, which leaves its memories in place. |
-| `list_spaces` | `limit?` | The spaces this credential can see. `whoami` says which one you write to. |
-| `create_space` | `metadata?` | Provision **this caller's** space and report its stats. Takes no name and creates no other space — which space you are in is decided by the key you connect with. Idempotent: `created: false` means it already existed. A space is an isolation boundary, unlike a session. |
-| `delete_space` | `confirm_space_id` | Erase **this caller's** whole workspace — every memory, and the typed graph derived from it. No soft mode and nothing restores it. `confirm_space_id` is required and must equal the `space_id` `whoami` reports; a value that does not match is refused and deletes nothing. |
+| `delete_session` | `session_id`, `hard?` | Retire a session. Soft by default, which leaves its memories in place. Refused on a created space. |
+| `list_spaces` | `limit?` | The spaces this credential can see. Reads namespace data, not space memories. It can be empty while your space exists; `whoami` says which one you write to. |
+| `create_space` | `metadata?` | Provision the space this connection addresses — the key's own, or the one named by `X-Brain-Space` / `BRAIN_SPACE` — and report its stats. A key allowed to create spaces creates one on first use, so this is rarely needed. Idempotent: `created: false` means it already existed. A space is an isolation boundary, unlike a session. |
+| `delete_space` | `confirm_space_id` | Erase the space this connection addresses — every memory, and the typed graph derived from it. Refused on a created space. No soft mode and nothing restores it. `confirm_space_id` is required and must equal the `space_id` `whoami` reports; a value that does not match is refused and deletes nothing. |
 | `subscribe_events` | `from_lsn?`, `include_history?`, `max_events?`, `wait_ms?`, `sessions?`, `memories?` | Read what changed since a point in the feed. Returns a **bounded slice and closes** — it does not stream. Pass the returned `last_lsn` back as `from_lsn` to continue without gaps. An empty result means nothing happened in the window. |
 
 **Identity** — What this request runs as, and what the deployment can do.
@@ -308,27 +320,40 @@ decision.
 
 The caller's `brain_…` API key goes to the backend verbatim as
 `Authorization: Bearer`. The backend resolves it to the `(namespace, space)`
-the key is bound to and runs the operation as that tenant — the same path the
+the key and the caller's `X-Brain-Space` select, and runs the operation as that tenant — the same path the
 SDK and plain `curl` take. Rate limiting, metering and billing key off the same
 resolved scope, so a hosted deployment accounts per user without being told who
 anyone is.
 
-This is why there is no `customer_id` argument, and why adding one back would
-be worse than useless. Both backends scope by the key alone:
+### Space and subject
 
-- **Hosted gateway** — reads the `x-brain-namespace` / `x-brain-space` headers
-  only for console JWTs, and **ignores them for API keys**
-  (`services/gateway/src/api/middleware/auth.rs`). A key's own bound scope wins.
-- **Self-hosted brain-edge** — scopes by the key's bound identity and ignores
-  the scope headers too.
+A key has one scope. A **space** key addresses its one bound space. A
+**namespace** key addresses any space in its namespace and must name one on
+every call with `X-Brain-Space: <slug or UUID>`; with `space:create` the gateway
+creates an unknown slug on first use. `X-Brain-Subject` names the end user
+writes are filed under, so extraction builds the typed graph under that user.
 
-So a tool argument that claimed to select a customer would be accepted, sent,
-ignored, and reported as success. Earlier versions of this server did exactly
-that, and the server also held one shared service key — which meant every
-caller of a hosted deployment landed in that key's workspace while the surface
-read as if it isolated them. Per-caller credentials are what makes the one-URL
-deployment correct; dropping `customer_id` is what stops it claiming to be
-correct in a second, contradictory way.
+Over HTTP the MCP client sets both headers, and this server forwards them on
+every backend call. On stdio they come from `BRAIN_SPACE` and `BRAIN_SUBJECT`.
+`remember`, `create_entity` and `create_relation` take `subject` and
+`create_statement` takes `end_user_subject` to file one write under a
+different end user.
+
+```json
+{
+  "mcpServers": {
+    "brain": {
+      "type": "http",
+      "url": "http://localhost:3333/mcp",
+      "headers": {
+        "Authorization": "Bearer brain_…",
+        "X-Brain-Space": "my-project",
+        "X-Brain-Subject": "my-user-id"
+      }
+    }
+  }
+}
+```
 
 To check which identity a connection has, call `whoami`. It reports what the
 backend resolved, not what this server was configured with, so it cannot agree
@@ -393,7 +418,7 @@ second later. The two conditions that are easiest to confuse are kept
 distinct on purpose: `llm_credential.missing` (409, terminal, needs an admin)
 and `llm_credential.unavailable` (503, transient, needs nothing).
 
-All twenty-six codes **either backend** can emit have their own guidance, and
+All thirty-one codes **either backend** can emit have their own guidance, and
 that span matters: the gateway and brain-edge barely overlap — `unauthorized`
 and `bad_request` against `auth.invalid_key` and `request.malformed` — so a
 table built from one leaves the other almost entirely unrecognised. A code
