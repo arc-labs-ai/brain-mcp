@@ -43,7 +43,7 @@ export type ClaimStateDto =
   | "voided"
   | "unknown";
 
-export type CoverageDto = "empty" | "covered" | "behind" | "diverged" | "unknown";
+export type CoverageDto = "empty" | "covered" | "behind" | "diverged";
 
 /** Answers POST /v1/entities. */
 export interface CreateEntityResponseDto {
@@ -72,8 +72,7 @@ export type DropReasonDto =
   | "exclude"
   | "budget"
   | "diversity"
-  | "lane_declined"
-  | "unknown";
+  | "lane_declined";
 
 export type EdgeEndKindDto = "memory" | "entity" | "unknown";
 
@@ -92,7 +91,7 @@ export interface EdgeEventDto {
 
 export type EdgeOriginDto = "explicit" | "auto_derived" | "unknown";
 
-export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
+export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force";
 
 /**
  * Answers:
@@ -207,7 +206,7 @@ export interface ExtractorDto {
   created_at_unix_nanos: number;
 }
 
-export type ExtractorKindDto = "pattern" | "classifier" | "llm" | "unknown";
+export type ExtractorKindDto = "pattern" | "classifier" | "llm";
 
 /** Answers DELETE /v1/memories. */
 export interface ForgetResponseDto {
@@ -289,7 +288,6 @@ export type GraphEventDto =
       namespace: string;
       from_version: number;
       to_version: number;
-      backward_compatible: boolean;
     };
 
 export interface GraphNodeDto {
@@ -536,8 +534,7 @@ export type ProjectorDropCauseDto =
   | "duplicate_memory"
   | "memory_row_missing"
   | "memory_tombstoned"
-  | "out_of_caller_scope"
-  | "unknown";
+  | "out_of_caller_scope";
 
 /** Answers PUT /v1/llm-credential. */
 export interface PutLlmCredentialDto {
@@ -565,8 +562,7 @@ export type ReadStrategyDto =
   | "codes_then_rescore"
   | "resident_hnsw"
   | "shared_hnsw"
-  | "mixed"
-  | "unknown";
+  | "mixed";
 
 /** Answers POST /v1/reason. */
 export interface ReasonResponseDto {
@@ -790,8 +786,7 @@ export type ResolutionOutcomeDto =
   | "displaced_empty_no_current_claim"
   | "displaced_empty_not_in_force"
   | "displaced_one_current_claim"
-  | "displaced_multi_valued"
-  | "unknown";
+  | "displaced_multi_valued";
 
 export type ResolutionTierDto =
   | "none"
@@ -817,14 +812,9 @@ export interface RetractStatementResponseDto {
   will_zero_at_unix_nanos: number;
 }
 
-export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement" | "unknown";
+export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement";
 
-export type RetrieverStatusDto =
-  | "success"
-  | "skipped"
-  | "timeout"
-  | "failure"
-  | "unknown";
+export type RetrieverStatusDto = "success" | "skipped" | "timeout" | "failure";
 
 /** Answers DELETE /v1/schema/{kind}/{name}. */
 export interface SchemaDropResponseDto {
@@ -837,7 +827,7 @@ export interface SchemaDropResponseDto {
   validation_errors: SchemaErrorDto[];
 }
 
-export type SchemaDropTargetDto = "predicate" | "relation_type" | "unknown";
+export type SchemaDropTargetDto = "predicate" | "relation_type";
 
 /** Answers GET /v1/schema. */
 export interface SchemaDto {
@@ -845,7 +835,6 @@ export interface SchemaDto {
   schema_version: number;
   schema_document: string;
   uploaded_at_unix_nanos: number;
-  validator_version: number;
 }
 
 export interface SchemaErrorDto {
@@ -865,13 +854,12 @@ export interface SchemaReplaceDto {
   validation_errors: SchemaErrorDto[];
 }
 
-export type SchemaSeverityDto = "info" | "warning" | "error" | "unknown";
+export type SchemaSeverityDto = "info" | "warning" | "error";
 
 /** Answers POST /v1/schema. */
 export interface SchemaUploadDto {
   namespace: string;
   schema_version: number;
-  backward_compatible: boolean;
   validation_errors: SchemaErrorDto[];
 }
 
@@ -885,7 +873,6 @@ export interface SchemaValidateDto {
 export interface SchemaVersionDto {
   schema_version: number;
   uploaded_at_unix_nanos: number;
-  validator_version: number;
   has_source_text: boolean;
 }
 
@@ -915,7 +902,7 @@ export interface SessionSummaryDto {
   memory_count: number;
 }
 
-export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced" | "unknown";
+export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced";
 
 export interface SpaceCountsDto {
   memories: number;
@@ -1126,9 +1113,9 @@ export interface TraceItemDto {
   id: string;
 }
 
-export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation" | "unknown";
+export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation";
 
-export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout" | "unknown";
+export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout";
 
 export interface TraversalPathDto {
   steps: TraversalStepDto[];

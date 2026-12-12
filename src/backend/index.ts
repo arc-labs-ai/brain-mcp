@@ -30,6 +30,7 @@ import {
   type StatementObject,
   type StatementValue,
 } from "@brain-db/sdk/http";
+import { z } from "zod";
 import type { Config } from "../config/index.js";
 import type {
   MemoryInspectDto,
@@ -350,7 +351,6 @@ export interface SchemaOptions {
   /** Validate and report without committing. */
   dry_run?: boolean;
   /** Permit a change that invalidates existing data. */
-  allow_breaking?: boolean;
 }
 
 /**
@@ -378,6 +378,54 @@ function wire<T>(value: unknown): T {
   // An empty 2xx body (a 204) is an answer with no fields, not a missing one.
   return (value === undefined ? {} : toWire(value)) as T;
 }
+
+const schemaRevision = z.number().int().nonnegative();
+const schemaTimestamp = z.union([
+  z.number().int().nonnegative(),
+  z.bigint().nonnegative(),
+]);
+const responseMetadata = { server_request_id: z.string().optional() };
+const schemaDocumentResponse = z.strictObject({
+  namespace: z.string(),
+  schema_version: schemaRevision,
+  schema_document: z.string(),
+  uploaded_at_unix_nanos: schemaTimestamp,
+  ...responseMetadata,
+});
+const schemaHistoryResponse = z.strictObject({
+  namespace: z.string(),
+  items: z.array(
+    z.strictObject({
+      schema_version: schemaRevision,
+      uploaded_at_unix_nanos: schemaTimestamp,
+      has_source_text: z.boolean(),
+    }),
+  ),
+  total: z.number().int().nonnegative(),
+  next_cursor: z.string().optional(),
+  ...responseMetadata,
+});
+const schemaUploadResponse = z.strictObject({
+  namespace: z.string(),
+  schema_version: schemaRevision,
+  validation_errors: z.array(
+    z.strictObject({
+      code: z.string(),
+      message: z.string(),
+      line: z.number().int().nonnegative(),
+      column: z.number().int().nonnegative(),
+      length: z.number().int().nonnegative(),
+      severity: z.enum(["info", "warning", "error"]),
+    }),
+  ),
+  ...responseMetadata,
+});
+const schemaUpdatedEvent = z.strictObject({
+  type: z.literal("schema_updated"),
+  namespace: z.string(),
+  from_version: schemaRevision,
+  to_version: schemaRevision,
+});
 
 /** A statement object from the tool layer's wire spelling to the SDK's. */
 function statementObject(object: StatementObjectDto): StatementObject {
@@ -851,7 +899,9 @@ export class BrainBackend {
   async getSchema(
     opts: { namespace?: string; version?: number } = {},
   ): Promise<RouteResponse<"GET /v1/schema">> {
-    return wire(await this.sdk().getSchema(opts));
+    return schemaDocumentResponse.parse(
+      toWire(await this.sdk().getSchema(opts)),
+    ) as RouteResponse<"GET /v1/schema">;
   }
 
   /** Validate a schema document WITHOUT storing it. */
@@ -887,13 +937,14 @@ export class BrainBackend {
     document: string,
     opts: SchemaOptions & { scope?: "namespace" | "space" } = {},
   ): Promise<RouteResponse<"POST /v1/schema">> {
-    return wire(
-      await this.sdk().uploadSchema({
-        schemaDocument: document,
-        dryRun: opts.dry_run,
-        allowBreaking: opts.allow_breaking,
-        scope: opts.scope,
-      }),
+    return schemaUploadResponse.parse(
+      toWire(
+        await this.sdk().uploadSchema({
+          schemaDocument: document,
+          dryRun: opts.dry_run,
+          scope: opts.scope,
+        }),
+      ),
     );
   }
 
@@ -1069,7 +1120,9 @@ export class BrainBackend {
   async listSchemaVersions(
     opts: { limit?: number; cursor?: string } = {},
   ): Promise<RouteResponse<"GET /v1/schemas">> {
-    return wire(await this.sdk().listSchemas(opts));
+    return schemaHistoryResponse.parse(
+      toWire(await this.sdk().listSchemas(opts)),
+    ) as RouteResponse<"GET /v1/schemas">;
   }
 
   /** The extractors registered for this namespace. Read-only: extraction is
@@ -1086,7 +1139,7 @@ export class BrainBackend {
   /** Drop one declared predicate or relation type.
    *
    *  `kind` is `predicate` or `relation_type` and nothing else — entity types
-   *  are global in the v1 storage model, so dropping one would race rows in
+   *  are global in the storage model, so dropping one would race rows in
    *  other namespaces that share it.
    *
    *  `force` is not a "yes I'm sure" flag. It is specifically consent to
@@ -1208,7 +1261,7 @@ export class BrainBackend {
   // Capabilities and BYOK credential
   // ---------------------------------------------------------------------
 
-  /** What this shard supports — limits, enabled tiers, versions. */
+  /** What this shard supports — limits, enabled extractor tiers. */
   async capabilities(): Promise<RouteResponse<"GET /v1/capabilities">> {
     return wire(await this.sdk().capabilities());
   }
@@ -1311,6 +1364,9 @@ export class BrainBackend {
       if (!controller.signal.aborted) throw err;
     } finally {
       clearTimeout(timer);
+    }
+    for (const { graph } of events) {
+      if (graph?.type === "schema_updated") schemaUpdatedEvent.parse(graph);
     }
     return { events, last_lsn: lastLsn, truncated: events.length >= maxEvents };
   }

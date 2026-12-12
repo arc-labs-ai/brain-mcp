@@ -22,6 +22,7 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
+import { schemaTools } from "../../src/server/tools/schema.js";
 
 const urls: string[] = [];
 const bodies: string[] = [];
@@ -36,6 +37,24 @@ beforeAll(async () => {
     req.on("end", () => {
       bodies.push(Buffer.concat(chunks).toString("utf8"));
       res.setHeader("content-type", "application/json");
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/v1/schema") {
+        const response = { namespace: "acme", schema_version: 3 };
+        res.end(
+          JSON.stringify(
+            req.method === "POST"
+              ? { ...response, validation_errors: [] }
+              : url.searchParams.get("namespace") === "foreign"
+                ? { ...response, schema_document: "namespace acme" }
+                : {
+                    ...response,
+                    schema_document: "namespace acme",
+                    uploaded_at_unix_nanos: 1,
+                  },
+          ),
+        );
+        return;
+      }
       res.end(JSON.stringify({ ok: true }));
     });
   });
@@ -206,18 +225,25 @@ describe("options reach the wire — bodies", () => {
     expect(body()).toMatchObject({ text: "why", ...opts });
   });
 
-  it("upload_schema carries dry_run, allow_breaking and scope", async () => {
+  it("upload_schema carries dry_run and scope", async () => {
     await backend().uploadSchema("namespace acme", {
       dry_run: true,
-      allow_breaking: true,
       scope: "space",
     });
-    expect(body()).toMatchObject({
+    expect(body()).toEqual({
       schema_document: "namespace acme",
       dry_run: true,
-      allow_breaking: true,
       scope: "space",
     });
+  });
+
+  it("upload_schema refuses a foreign argument", () => {
+    const tool = schemaTools.find(({ name }) => name === "upload_schema");
+    const input = { schema_document: "namespace acme" };
+    expect(tool?.inputSchema.safeParse(input).success).toBe(true);
+    expect(tool?.inputSchema.safeParse({ ...input, allow_breaking: true }).success).toBe(
+      false,
+    );
   });
 
   it("materialize carries the session filter", async () => {
@@ -324,6 +350,12 @@ describe("options reach the wire — query strings", () => {
     const q = query();
     expect(q.get("namespace")).toBe("acme");
     expect(q.get("version")).toBe("3");
+  });
+
+  it("get_schema refuses a response missing its upload timestamp", async () => {
+    await expect(backend().getSchema({ namespace: "foreign" })).rejects.toThrow(
+      "uploaded_at_unix_nanos",
+    );
   });
 
   it("drop_schema_type carries force and scope", async () => {

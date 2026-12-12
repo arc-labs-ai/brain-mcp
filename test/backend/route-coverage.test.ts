@@ -22,9 +22,6 @@ interface RouteSnapshot {
 // `max_inflight` tunes how far ahead of a slow reader Brain may run; drainEvents
 // reads to a deadline and closes immediately, so the server default is correct
 // and Brain clamps it anyway.
-// `move_to_alias` is accepted by Brain, but `rename` with move_to_alias=false
-// is not yet supported (400), while true is what the server does anyway, so
-// the tool does not offer a value that would be useful to send.
 // The claim-cell read (`resolved_cell`, `claims_cursor`), the recall
 // filters (`include_text`, `include_edges`, `kind_filter`, `session_filter`,
 // `salience_floor`, `age_bound_unix_nanos`), the memory-list filters (`sort`,
@@ -34,7 +31,6 @@ interface RouteSnapshot {
 // `remember` refuses near-duplicates on purpose.
 const EXEMPT_PARAMETER_NAMES = new Set([
   "max_inflight",
-  "move_to_alias",
   "resolved_cell",
   "claims_cursor",
   "include_text",

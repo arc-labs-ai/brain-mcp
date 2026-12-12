@@ -52,6 +52,25 @@ beforeAll(async () => {
     });
     res.setHeader("content-type", "application/json");
     const path = (req.url ?? "").split("?")[0];
+    if (path === "/v1/schema" && req.method !== "PUT") {
+      const response = { namespace: "acme", schema_version: 1 };
+      res.end(
+        JSON.stringify(
+          req.method === "POST"
+            ? { ...response, validation_errors: [] }
+            : {
+                ...response,
+                schema_document: "namespace acme",
+                uploaded_at_unix_nanos: 1,
+              },
+        ),
+      );
+      return;
+    }
+    if (path === "/v1/schemas") {
+      res.end(JSON.stringify({ namespace: "acme", items: [], total: 0 }));
+      return;
+    }
     if (path === "/v1/memories" && req.method === "POST") {
       res.end(JSON.stringify({ memory_id: "42", was_deduplicated: false }));
     } else if (path === "/v1/recall") {
@@ -59,7 +78,9 @@ beforeAll(async () => {
         JSON.stringify({
           shape: "passages",
           evidence_complete: true,
-          memories: [{ memory_id: "42", text: "Ada likes dark roast", matched_statements: [] }],
+          memories: [
+            { memory_id: "42", text: "Ada likes dark roast", matched_statements: [] },
+          ],
         }),
       );
     } else if (path === "/v1/memories" && req.method === "DELETE") {

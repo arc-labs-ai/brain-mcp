@@ -91,8 +91,9 @@ export const schemaTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Upload schema",
+      strictInput: true,
       description:
-        "Merge new declarations into the schema. Additive: it cannot drop " +
+        "Add declarations to the schema. It cannot drop " +
         "one, and changing one is a conflict.",
       inputSchema: {
         schema_document: z.string().min(1).describe(schemaDocumentDescription),
@@ -100,15 +101,12 @@ export const schemaTools: readonly ToolDefinition[] = [
           .boolean()
           .optional()
           .describe("Report what would change; commit nothing."),
-        allow_breaking: z.boolean().optional().describe("Consent to a breaking change."),
         scope: z.enum(["namespace", "space"]).optional().describe(scopeDescription),
       },
     },
-    async (backend, { schema_document, dry_run, allow_breaking, scope }) => {
+    async (backend, { schema_document, dry_run, scope }) => {
       try {
-        return ok(
-          await backend.uploadSchema(schema_document, { dry_run, allow_breaking, scope }),
-        );
+        return ok(await backend.uploadSchema(schema_document, { dry_run, scope }));
       } catch (err) {
         return fail(err);
       }

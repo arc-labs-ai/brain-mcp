@@ -101,7 +101,7 @@ export const identityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Capabilities",
-      description: "This deployment's limits, extractor tiers and protocol version.",
+      description: "This deployment's limits and enabled extractor tiers.",
       inputSchema: {},
     },
     async (backend) => {

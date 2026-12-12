@@ -128,16 +128,6 @@ describe("brain-mcp URL construction", () => {
     expect(lastUrl()).toBe("/v1/memories/m-1/inspect");
   });
 
-  /*
-   * The query field is `type_id`, and this test asserted `entity_type_id`.
-   *
-   * `entity_type_id` is the WIRE field's name, not the query parameter's, so
-   * the edge never saw the filter: an unknown query key is dropped, the type
-   * defaulted to 0, and Brain refuses 0 with "entity_type_id filter is
-   * required in v1.0 ENTITY_LIST". Every list_entities call failed, and this
-   * test passed throughout, because it checked the name the caller used
-   * rather than the one the route reads.
-   */
   it("list_entities sends the type filter under the query field the edge reads", async () => {
     await backend().listEntities(7, { limit: 25 });
     const qs = new URLSearchParams(lastUrl().split("?")[1] ?? "");

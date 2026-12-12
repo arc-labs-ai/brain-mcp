@@ -1,6 +1,6 @@
 {
-  "source": "../brain-sdk/contract/http-routes.json",
-  "source_sha256": "3f1814d8655fee4493a0a6ab519fbc93a2bbd8bb4e8340d2d6d078ba7a1e2917",
+  "source": "../.work/scratchpad/237-zv-client-mcp/edge-http-routes.json",
+  "source_sha256": "3197459599246a88bfa5bffcbc0deb6e3e58ac230beb5abfb51b88f0d2c94b68",
   "generated_from": 58,
   "routes": [
     {
@@ -239,7 +239,6 @@
   "fields": [
     "age_bound_unix_nanos",
     "aliases",
-    "allow_breaking",
     "allow_create",
     "allow_duplicates",
     "api_key",
@@ -303,7 +302,6 @@
     "min_confidence",
     "model",
     "model_fingerprint",
-    "move_to_alias",
     "namespace",
     "new_canonical_name",
     "object",

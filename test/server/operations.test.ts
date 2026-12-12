@@ -26,11 +26,30 @@ let server: Server;
 let baseUrl: string;
 
 beforeAll(async () => {
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (mode === "fail") {
       res.statusCode = 500;
       res.end(JSON.stringify({ error: "backend exploded" }));
+      return;
+    }
+    if ((req.url ?? "").split("?")[0] === "/v1/schema" && req.method !== "PUT") {
+      const response = { namespace: "acme", schema_version: 1 };
+      res.end(
+        JSON.stringify(
+          req.method === "POST"
+            ? { ...response, validation_errors: [] }
+            : {
+                ...response,
+                schema_document: "namespace acme",
+                uploaded_at_unix_nanos: 1,
+              },
+        ),
+      );
+      return;
+    }
+    if ((req.url ?? "").split("?")[0] === "/v1/schemas") {
+      res.end(JSON.stringify({ namespace: "acme", items: [], total: 0 }));
       return;
     }
     res.end(

@@ -190,7 +190,7 @@ default.
 | `list_memories` | `limit?`, `cursor?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
 | `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |
 | `materialize_directives` | `top_k?`, `min_confidence?`, `categories?` | Render this workspace's learned standing instructions into a system-prompt block, with the statement ids behind each line. Call it once at the start of a session rather than recalling directives one at a time. Reads namespace data, not space memories. |
-| `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import, or a migration off another store. A vector from a different embedder is refused rather than stored as noise. Refused on a created space. |
+| `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import. A vector from a different embedder is refused rather than stored as noise. Refused on a created space. |
 
 Recall searches the caller's own space. Omit `scope` or set it to `"space"`.
 A request with `scope: "namespace"` is refused with “recall requires exactly one
@@ -223,7 +223,7 @@ matched.
 | `traverse_entity` | `entity_id`, `depth?`, `limit?` | Walk outward from an entity along its relations. Use to answer 'what is connected to this, and how' without pulling the whole graph. |
 | `entity_relations` | `entity_id`, `limit?`, `cursor?` | The relations attached to one entity, without walking further out. |
 | `update_entity` | `entity_id`, `canonical_name`, `aliases?`, `attributes?` | Refused on a created space. Elsewhere, replace an entity's fields **wholesale** — omitting `aliases` clears them. Read with `get_entity` first. For a name change prefer `rename_entity`. |
-| `rename_entity` | `entity_id`, `new_canonical_name`, `move_to_alias?` | Refused on a created space. Elsewhere, give an entity a new canonical name, keeping the old one as an alias by default — that alias is how a mention in older text still resolves. |
+| `rename_entity` | `entity_id`, `new_canonical_name` | Refused on a created space. Elsewhere, changes the canonical name and retains the replaced spelling as an alias. |
 | `merge_entities` | `survivor_entity_id`, `merged_entity_id`, `confidence?`, `reason?` | Refused on a created space. Elsewhere, fold a duplicate into the entity that remains. The direction is not symmetric; `unmerge_entity` is the way back. |
 | `unmerge_entity` | `entity_id` | Refused on a created space. Elsewhere, pull an entity back out of the survivor it was merged into. Pass the absorbed id, not the survivor's. |
 | `delete_entity` | `entity_id`, `reason?` | Refused on a created space. Elsewhere, tombstone an entity. If it is a duplicate rather than a mistake, `merge_entities` keeps its mentions instead of stranding them. |
@@ -258,7 +258,7 @@ matched.
 |---|---|---|
 | `get_schema` | — | The entity and relation types declared for this workspace. Read this before creating entities — `entity_type_id` comes from here. |
 | `validate_schema` | `schema_document` | Check a schema document without storing it. Use before upload_schema so a malformed document is caught before it changes anything. |
-| `upload_schema` | `schema_document` | Merge new declarations into the workspace schema. Additive: it cannot drop a declaration, and changing an existing one is a conflict. Replacing a schema destructively is not available here. |
+| `upload_schema` | `schema_document` | Add declarations to the workspace schema. Additive: it cannot drop a declaration, and changing an existing one is a conflict. Replacing a schema destructively is not available here. |
 | `list_schema_versions` | `limit?`, `cursor?` | The schema's version history, as opposed to `get_schema`'s one current document. Use to see when a declaration appeared. |
 | `list_entity_types` | — | The entity types this workspace can use, each with the numeric `entity_type_id` that `create_entity` and `list_entities` require. Read it when you have a `namespace:Name` and need the id. |
 | `list_extractors` | — | What will read a new memory and what it is allowed to produce. Read-only: extraction is always on. |
@@ -290,7 +290,7 @@ matched.
 | Tool | Args | What it does |
 |---|---|---|
 | `whoami` | — | Report the identity this connection runs as — the namespace and space your API key resolves to on the server. Call it first when anything looks like it is reading the wrong workspace. |
-| `capabilities` | — | What this deployment supports — limits, enabled extractor tiers, protocol version. Use to check a limit before hitting it. |
+| `capabilities` | — | What this deployment supports — limits and enabled extractor tiers. Use to check a limit before hitting it. |
 | `llm_credential_status` | — | Whether this workspace has an LLM provider key, and which provider and model it is for. Returns a display fingerprint, never the key. Use to confirm the cause when a write is refused for a missing key. |
 | `verify_llm_credential` | — | Re-check the stored key by asking the provider. Takes nothing and sends no secret. A key that worked at registration can be revoked later, and without this the first sign is an opaque upstream failure on a write. |
 | `put_llm_credential` | `provider`, `model`, `api_key_env` | Install this workspace's provider key, so writes can be extracted. Takes the **name of an environment variable**, never a key — the handler reads it, so the secret never enters a tool argument. Verified with the provider before it is stored. **stdio only.** |

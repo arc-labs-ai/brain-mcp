@@ -42,6 +42,7 @@ export function defineTool<S extends z.ZodRawShape>(
     description: string;
     annotations: ToolAnnotations;
     inputSchema: S;
+    strictInput?: boolean;
   },
   run: (backend: BrainBackend, args: z.output<z.ZodObject<S>>) => Promise<CallToolResult>,
 ): ToolDefinition {
@@ -50,7 +51,9 @@ export function defineTool<S extends z.ZodRawShape>(
     title: config.title,
     description: config.description,
     annotations: config.annotations,
-    inputSchema: z.object(config.inputSchema),
+    inputSchema: config.strictInput
+      ? z.strictObject(config.inputSchema)
+      : z.object(config.inputSchema),
     run: run as ToolDefinition["run"],
   };
 }
