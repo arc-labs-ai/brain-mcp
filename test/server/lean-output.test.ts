@@ -11,7 +11,7 @@ import { type Server, createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { BrainBackend } from "../../src/backend/index.js";
+import { BrainBackend, EmbeddingCache } from "../../src/backend/index.js";
 import type { Config, LogLevel } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
 import { CallLog } from "../../src/server/log.js";
@@ -26,11 +26,15 @@ const seen: Seen[] = [];
 /** The similarity the fake recall reports for its one hit. */
 let topScore = 0.5;
 /** When set, the fake recall returns these hits, in this order, instead. */
-let hits: Array<{ id: string; similarity: number }> | undefined;
+let hits: Array<{ id: string; similarity: number; created?: number }> | undefined;
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
 /** When true, the fake gateway refuses every forget as not found. */
 let forgetFails = false;
+/** Stored embeddings the fake inspect returns, by memory id; others carry none. */
+let vectors: Record<string, number[]> = {};
+/** When set, the fake inspect refuses this memory id with a 429. */
+let inspectRefused: string | undefined;
 /** Lines the per-call log wrote. */
 const logged: string[] = [];
 let server: Server;
@@ -47,7 +51,11 @@ const RECEIPT = {
 };
 
 /** A hit as the gateway sends it: the content plus scoring and log internals. */
-function gatewayHit(score: number, id = "316912650057928233952118636544") {
+function gatewayHit(
+  score: number,
+  id = "316912650057928233952118636544",
+  created = 1797062406000000000,
+) {
   return {
     memory_id: id,
     text: "The daily standup moved to 9:30.",
@@ -57,7 +65,7 @@ function gatewayHit(score: number, id = "316912650057928233952118636544") {
     confidence: score,
     salience: 0.49999535,
     kind: 0,
-    created_at_unix_nanos: 1797062406000000000,
+    created_at_unix_nanos: created,
     space_id: "3841e011-7d05-5800-91fa-36ba136c1db6",
     session_id: 0,
     last_accessed_at_unix_nanos: 1797062406000000000,
@@ -79,7 +87,7 @@ function reply(method: string, url: string): unknown {
     return {
       shape: "passages",
       evidence_complete: true,
-      memories: hits?.map((h) => gatewayHit(h.similarity, h.id)) ?? [
+      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created)) ?? [
         gatewayHit(topScore),
       ],
       shape_disposition: 0,
@@ -119,6 +127,20 @@ function reply(method: string, url: string): unknown {
       receipt: RECEIPT,
     };
   }
+  const inspected = /^\/v1\/memories\/([^/]+)\/inspect$/.exec(url);
+  if (method === "GET" && inspected !== null) {
+    const id = inspected[1] as string;
+    if (vectors[id] === undefined) return { memory_id: id, text: "t", edges: [] };
+    return {
+      memory_id: id,
+      text: "t",
+      artifact: { vector: vectors[id] },
+      edges: [],
+      edge_total_count: 0,
+      edges_truncated: false,
+      receipt: RECEIPT,
+    };
+  }
   if (method === "POST" && url === "/v1/memories") {
     return { memory_id: "77", was_deduplicated: false, salience: 0.5, receipt: RECEIPT };
   }
@@ -134,6 +156,24 @@ beforeAll(async () => {
       const method = req.method ?? "";
       const url = req.url ?? "";
       seen.push({ method, url, body: raw ? JSON.parse(raw) : undefined });
+      if (
+        inspectRefused !== undefined &&
+        url === `/v1/memories/${inspectRefused}/inspect`
+      ) {
+        res.statusCode = 429;
+        res.setHeader("content-type", "application/problem+json");
+        res.setHeader("retry-after", "30");
+        res.end(
+          JSON.stringify({
+            type: "about:blank",
+            title: "Too Many Requests",
+            status: 429,
+            code: "rate_limited",
+            detail: "rate limit exceeded",
+          }),
+        );
+        return;
+      }
       if (forgetFails && method === "DELETE") {
         res.statusCode = 404;
         res.setHeader("content-type", "application/problem+json");
@@ -182,6 +222,8 @@ beforeEach(() => {
   topScore = 0.5;
   hits = undefined;
   forgetFails = false;
+  vectors = {};
+  inspectRefused = undefined;
   limitedFor = undefined;
   logged.length = 0;
 });
@@ -189,9 +231,11 @@ beforeEach(() => {
 async function connected(
   readsLocalEnvironment = false,
   logLevel: LogLevel = "debug",
+  embeddings?: EmbeddingCache,
 ): Promise<Client> {
   const cfg = { backendUrl: baseUrl, requestTimeoutMs: 5000 } as Config;
-  const mcp = buildServer(new BrainBackend(cfg, "brain_test_key"), {
+  const backend = new BrainBackend(cfg, "brain_test_key", {}, { embeddings });
+  const mcp = buildServer(backend, {
     readsLocalEnvironment,
     callLog: new CallLog(logLevel, (line) => logged.push(line)),
   });
@@ -202,8 +246,12 @@ async function connected(
   return client;
 }
 
-async function call(name: string, args: Record<string, unknown>) {
-  const client = await connected();
+async function call(
+  name: string,
+  args: Record<string, unknown>,
+  embeddings?: EmbeddingCache,
+) {
+  const client = await connected(false, "debug", embeddings);
   const result = await client.callTool({ name, arguments: args });
   await client.close();
   const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
@@ -333,9 +381,9 @@ describe("remember and near duplicates", () => {
     ];
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
-      replaces: "41",
+      replaces: ["41"],
     });
-    expect(json).toEqual({ memory_id: "77", replaced: "41" });
+    expect(json).toEqual({ memory_id: "77", replaced: ["41"] });
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
       "POST /v1/recall",
       "POST /v1/memories",
@@ -351,12 +399,12 @@ describe("remember and near duplicates", () => {
     ];
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
-      replaces: "41",
+      replaces: ["41"],
     });
     expect(json.stored).toBe(false);
     expect(json.existing.memory_id).toBe("316912650057928233952118636544");
-    expect(json.replaced).toBe("41");
-    expect(json.note).toMatch(/nothing was stored; the replaced memory was forgotten/);
+    expect(json.replaced).toEqual(["41"]);
+    expect(json.note).toMatch(/nothing was stored; the replaced memories were forgotten/);
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
       "POST /v1/recall",
       "DELETE /v1/memories",
@@ -369,11 +417,12 @@ describe("remember and near duplicates", () => {
     forgetFails = true;
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
-      replaces: "41",
+      replaces: ["41"],
     });
     expect(json.stored).toBe(false);
     expect(json.replaced).toBeUndefined();
-    expect(json.replace_failed).toMatch(/^41 was not forgotten/);
+    expect(json.replace_failed).toHaveLength(1);
+    expect(json.replace_failed[0]).toMatch(/^41 was not forgotten/);
     expect(json.note).toMatch(/could not be forgotten/);
   });
 
@@ -381,11 +430,143 @@ describe("remember and near duplicates", () => {
     hits = [{ id: "316912650057928233952118636544", similarity: 0.99 }];
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
-      replaces: "41",
+      replaces: ["41"],
       force: true,
     });
-    expect(json).toEqual({ memory_id: "77", replaced: "41" });
+    expect(json).toEqual({ memory_id: "77", replaced: ["41"] });
     expect(seen.map((s) => s.url)).toEqual(["/v1/memories", "/v1/memories"]);
+  });
+});
+
+describe("replaces with several ids", () => {
+  it("stores one correction and forgets every memory it replaces", async () => {
+    hits = [{ id: "41", similarity: 0.95 }];
+    const { json } = await call("remember", {
+      content: "Team-tasks uses pnpm, never npm.",
+      replaces: ["41", "42", "43"],
+    });
+    expect(json).toEqual({ memory_id: "77", replaced: ["41", "42", "43"] });
+    const forgets = seen
+      .filter((s) => s.method === "DELETE")
+      .map((s) => s.body?.memory_id);
+    expect(forgets.sort()).toEqual(["41", "42", "43"]);
+    expect(
+      seen.filter((s) => s.method === "POST" && s.url === "/v1/memories"),
+    ).toHaveLength(1);
+  });
+
+  it("refuses a bare id string and an empty list before any request", async () => {
+    expect((await call("remember", { content: "x", replaces: "41" })).isError).toBe(true);
+    expect((await call("remember", { content: "x", replaces: [] })).isError).toBe(true);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("recall folds hits that state one claim", () => {
+  const A = "316912650057928233952118636544";
+  const B = "316912650057928233952118636545";
+  const C = "316912650057928233952118636546";
+
+  it("over-fetches, folds a same-claim pair into one entry and lists the folded id", async () => {
+    hits = [
+      { id: A, similarity: 0.8 },
+      { id: B, similarity: 0.7 },
+      { id: C, similarity: 0.6 },
+    ];
+    vectors = { [A]: [1, 0, 0], [B]: [0.8, 0.6, 0], [C]: [0, 0, 1] };
+    const { json } = await call("recall", { query: "standup", max_results: 2 });
+    expect(seen[0]?.body).toMatchObject({ query: "standup", max_results: 4 });
+    expect(json.memories.map((m: { memory_id: string }) => m.memory_id)).toEqual([A, C]);
+    expect(json.memories[0].collapsed).toEqual([B]);
+    expect(json.memories[1].collapsed).toBeUndefined();
+    expect(json.evidence_complete).toBeUndefined();
+  });
+
+  it("shows the most recently stored member at the group's best position", async () => {
+    hits = [
+      { id: A, similarity: 0.8, created: 1797065495634920400 },
+      { id: B, similarity: 0.7, created: 1797065498527532500 },
+      { id: C, similarity: 0.6 },
+    ];
+    vectors = { [A]: [1, 0, 0], [B]: [0.8, 0.6, 0], [C]: [0, 0, 1] };
+    const { json } = await call("recall", { query: "standup", max_results: 2 });
+    expect(json.memories.map((m: { memory_id: string }) => m.memory_id)).toEqual([B, C]);
+    expect(json.memories[0].collapsed).toEqual([A]);
+  });
+
+  it("keeps distinct hits, cuts to max_results and says more exists", async () => {
+    hits = [
+      { id: A, similarity: 0.8 },
+      { id: B, similarity: 0.7 },
+      { id: C, similarity: 0.6 },
+    ];
+    vectors = { [A]: [1, 0, 0], [B]: [0, 1, 0], [C]: [0, 0, 1] };
+    const { json } = await call("recall", { query: "standup", max_results: 2 });
+    expect(json.memories.map((m: { memory_id: string }) => m.memory_id)).toEqual([A, B]);
+    expect(json.evidence_complete).toBe(false);
+  });
+
+  it("leaves hits unfolded when their embeddings cannot be read", async () => {
+    hits = [
+      { id: A, similarity: 0.8 },
+      { id: B, similarity: 0.7 },
+    ];
+    const { json } = await call("recall", { query: "standup" });
+    expect(seen[0]?.body).toMatchObject({ max_results: 20 });
+    expect(json.memories).toHaveLength(2);
+  });
+
+  it("reads embeddings only for hits that may be shown, and none after a refused read", async () => {
+    const A2 = "316912650057928233952118636547";
+    const D = "316912650057928233952118636548";
+    hits = [
+      { id: A, similarity: 0.9 },
+      { id: A2, similarity: 0.85 },
+      { id: B, similarity: 0.8 },
+      { id: C, similarity: 0.7 },
+      { id: D, similarity: 0.6 },
+    ];
+    vectors = { [A]: [1, 0], [A2]: [1, 0], [C]: [0, 1], [D]: [0, 1] };
+    inspectRefused = B;
+    const { json } = await call("recall", { query: "q", max_results: 3 });
+    const inspected = seen.filter((s) => s.url.endsWith("/inspect")).map((s) => s.url);
+    expect(inspected.sort()).toEqual(
+      [A, A2, B].map((id) => `/v1/memories/${id}/inspect`).sort(),
+    );
+    expect(json.memories.map((m: { memory_id: string }) => m.memory_id)).toEqual([
+      A,
+      B,
+      C,
+    ]);
+    expect(json.memories[0].collapsed).toEqual([A2]);
+    expect(json.evidence_complete).toBe(false);
+  });
+
+  it("reads each embedding once per caller while the process cache holds it", async () => {
+    hits = [
+      { id: A, similarity: 0.8 },
+      { id: B, similarity: 0.7 },
+    ];
+    vectors = { [A]: [1, 0], [B]: [0, 1] };
+    const cache = new EmbeddingCache(16);
+    await call("recall", { query: "q" }, cache);
+    await call("recall", { query: "q" }, cache);
+    expect(seen.filter((s) => s.url.endsWith("/inspect"))).toHaveLength(2);
+    expect(seen.filter((s) => s.url === "/v1/recall")).toHaveLength(2);
+  });
+
+  it('does not fold under detail: "full" or above 20 results', async () => {
+    hits = [
+      { id: A, similarity: 0.8 },
+      { id: B, similarity: 0.7 },
+    ];
+    vectors = { [A]: [1, 0], [B]: [1, 0] };
+    await call("recall", { query: "q", detail: "full", max_results: 5 });
+    await call("recall", { query: "q", max_results: 21 });
+    expect(seen.map((s) => `${s.method} ${s.url} ${s.body?.max_results}`)).toEqual([
+      "POST /v1/recall 5",
+      "POST /v1/recall 21",
+    ]);
   });
 });
 

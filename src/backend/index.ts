@@ -39,7 +39,10 @@ import type {
   StatementValueDto,
   SubscriptionEventDto,
 } from "./contract-types.js";
+import { EmbeddingCache } from "./embeddings.js";
 import { toWire } from "./wire.js";
+
+export { EmbeddingCache };
 
 /**
  * What `inspect_memory` reports in place of the raw embedding.
@@ -460,6 +463,8 @@ function queryInput(text: string, opts: QueryOptions) {
 export interface BackendOptions {
   /** Sent as `User-Agent` on every request, naming this server and version. */
   userAgent?: string;
+  /** Stored embeddings shared by every caller of this process, each under its own key. */
+  embeddings?: EmbeddingCache;
 }
 
 export class BrainBackend {
@@ -609,6 +614,30 @@ export class BrainBackend {
     return summariseArtifact(
       wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId)),
     );
+  }
+
+  /**
+   * The stored embedding of one memory, or undefined when its record carries
+   * none. Read from Brain once per caller and memory while the process's
+   * embedding cache holds it.
+   */
+  async memoryVector(memoryId: string): Promise<Float32Array | undefined> {
+    const cache = this.options.embeddings;
+    const caller =
+      cache === undefined
+        ? ""
+        : EmbeddingCache.callerKey(this.credential, this.scope.space);
+    const cached = cache?.get(caller, memoryId);
+    if (cached !== undefined) return cached;
+    const raw = wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId));
+    const artifact: unknown = raw.artifact;
+    if (typeof artifact !== "object" || artifact === null) return undefined;
+    const vector: unknown = (artifact as StageArtifactDto).vector;
+    if (!Array.isArray(vector) || vector.length === 0) return undefined;
+    if (!vector.every((v) => typeof v === "number")) return undefined;
+    return cache === undefined
+      ? Float32Array.from(vector as number[])
+      : cache.set(caller, memoryId, vector as number[]);
   }
 
   // ---------------------------------------------------------------------

@@ -8,6 +8,7 @@
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { detail, memoryHit, memoryItem, page, recallAnswer, shaped } from "../brief.js";
+import { ClaimFold, type FoldableHit, cosine } from "../collapse.js";
 import { fail, ok } from "../result.js";
 import { cursor, endUserSubject, includeTombstoned, unixNanos } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
@@ -42,7 +43,7 @@ const NEAR_DUPLICATE_CANDIDATES = 3;
 async function nearDuplicate(
   backend: BrainBackend,
   content: string,
-  excluding?: string,
+  excluding: readonly string[],
 ): Promise<Record<string, unknown> | undefined> {
   if (content.length > NEAR_DUPLICATE_MAX_CHARS) return undefined;
   try {
@@ -51,7 +52,7 @@ async function nearDuplicate(
     });
     let best: (typeof answer.memories)[number] | undefined;
     for (const hit of answer.memories ?? []) {
-      if (hit.memory_id === excluding) continue;
+      if (excluding.includes(hit.memory_id)) continue;
       if (best === undefined || hit.similarity_score > best.similarity_score) best = hit;
     }
     if (best !== undefined && best.similarity_score >= NEAR_DUPLICATE_SCORE) {
@@ -63,18 +64,96 @@ async function nearDuplicate(
   return undefined;
 }
 
-/** Forget `memoryId`, reporting the outcome under `replaced` or `replace_failed`. */
+/** The most ids one `remember` call forgets through `replaces`. */
+const MAX_REPLACES = 20;
+
+/**
+ * Forget each of `memoryIds`, listing the forgotten under `replaced` and each
+ * failure under `replace_failed`. A failure never stops the others.
+ */
 async function forgetReplaced(
   backend: BrainBackend,
-  memoryId: string,
+  memoryIds: readonly string[],
   result: Record<string, unknown>,
 ): Promise<void> {
-  try {
-    await backend.forget(memoryId, false);
-    result.replaced = memoryId;
-  } catch (err) {
-    result.replace_failed = `${memoryId} was not forgotten: ${err instanceof Error ? err.message : String(err)}`;
+  const replaced: string[] = [];
+  const failed: string[] = [];
+  await Promise.all(
+    memoryIds.map(async (id) => {
+      try {
+        await backend.forget(id, false);
+        replaced.push(id);
+      } catch (err) {
+        failed.push(
+          `${id} was not forgotten: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }),
+  );
+  if (replaced.length > 0)
+    result.replaced = memoryIds.filter((id) => replaced.includes(id));
+  if (failed.length > 0) result.replace_failed = failed;
+}
+
+/** How many memories a recall returns when the caller does not say. */
+const DEFAULT_RECALL_RESULTS = 10;
+
+/**
+ * Recalls asking for more than this many memories are returned unfolded: the
+ * fold reads hits' embeddings, and a large recall is for evidence, where every
+ * record counts.
+ */
+const FOLD_MAX_RESULTS = 20;
+
+/**
+ * A recall answer with same-claim hits folded, cut to `want` entries.
+ *
+ * Hits are admitted in rank order, and an embedding is read only for a hit
+ * that may be shown: the first `want`, then as many more as folding freed.
+ * Once one embedding read fails, the rest of the hits are admitted unfolded,
+ * so a refused read (a rate limit) is never repeated within one recall.
+ * `evidence_complete` is false when a fetched hit is neither shown nor folded.
+ */
+async function foldedRecall(
+  backend: BrainBackend,
+  answer: { memories?: unknown; evidence_complete?: unknown },
+  want: number,
+): Promise<Record<string, unknown>> {
+  const hits = (Array.isArray(answer.memories) ? answer.memories : []) as FoldableHit[];
+  const vectors = new Map<string, Float32Array | undefined>();
+  let reading = hits.length > 1;
+  const read = async (hit: FoldableHit) => {
+    if (!reading || vectors.has(hit.memory_id)) return;
+    try {
+      vectors.set(hit.memory_id, await backend.memoryVector(hit.memory_id));
+    } catch {
+      // An unread embedding leaves its hit unfolded; it never fails the recall.
+      reading = false;
+    }
+  };
+  const fold = new ClaimFold<FoldableHit>((a, b) =>
+    cosine(vectors.get(a.memory_id), vectors.get(b.memory_id)),
+  );
+  let next = 0;
+  while (next < hits.length && fold.size < want) {
+    const batch = hits.slice(next, next + (want - fold.size));
+    next += batch.length;
+    await Promise.all(batch.map(read));
+    for (const hit of batch) fold.add(hit);
   }
+  const entries = fold.entries().slice(0, want);
+  const accounted = entries.reduce((n, e) => n + 1 + e.collapsed.length, 0);
+  const brief = recallAnswer({
+    ...answer,
+    memories: entries.map((e) => e.hit),
+    evidence_complete: accounted < hits.length ? false : answer.evidence_complete,
+  });
+  const rows = brief.memories as Record<string, unknown>[];
+  entries.forEach((e, i) => {
+    const row = rows[i];
+    if (row !== undefined && e.collapsed.length > 0) row.collapsed = e.collapsed;
+  });
+  return brief;
 }
 
 export const memoryTools: readonly ToolDefinition[] = [
@@ -98,9 +177,10 @@ export const memoryTools: readonly ToolDefinition[] = [
         "convention, who owns what. One self-contained sentence; do not " +
         "announce it. NEVER store secrets, file contents, what the repo " +
         "says, or a restatement. If a stored memory already says it, nothing " +
-        "is stored and `existing` names it. To correct a memory, pass its id " +
-        "as `replaces` and the old one is forgotten; if a stored memory " +
-        "already says the correction, nothing new is stored.",
+        "is stored and `existing` names it. To correct, pass the wrong " +
+        "memories' ids (with their `collapsed` ids) as `replaces`; they are " +
+        "forgotten. If a stored memory already says the correction, nothing " +
+        "new is stored.",
       inputSchema: {
         content: z
           .string()
@@ -110,12 +190,11 @@ export const memoryTools: readonly ToolDefinition[] = [
           .max(262_144, "content must be at most 262144 characters (~256 KB)")
           .describe("The text to remember, up to ~256 KB."),
         replaces: z
-          .string()
+          .array(z.string().min(1))
           .min(1)
+          .max(MAX_REPLACES)
           .optional()
-          .describe(
-            "Memory id this corrects; it is forgotten once the new one is stored.",
-          ),
+          .describe("Ids this corrects; forgotten once it is stored."),
         force: z
           .boolean()
           .optional()
@@ -138,7 +217,7 @@ export const memoryTools: readonly ToolDefinition[] = [
     ) => {
       try {
         if (force !== true) {
-          const existing = await nearDuplicate(backend, content, replaces);
+          const existing = await nearDuplicate(backend, content, replaces ?? []);
           if (existing !== undefined && replaces === undefined) {
             return ok({
               stored: false,
@@ -150,11 +229,11 @@ export const memoryTools: readonly ToolDefinition[] = [
           }
           if (existing !== undefined && replaces !== undefined) {
             const result: Record<string, unknown> = { stored: false, existing };
-            await forgetReplaced(backend, replaces, result);
+            await forgetReplaced(backend, [...new Set(replaces)], result);
             result.note =
-              result.replaced === undefined
-                ? "A stored memory already says this, so nothing was stored, and the memory to replace could not be forgotten."
-                : "A stored memory already says this, so nothing was stored; the replaced memory was forgotten.";
+              result.replace_failed === undefined
+                ? "A stored memory already says this, so nothing was stored; the replaced memories were forgotten."
+                : "A stored memory already says this, so nothing was stored, and some memories to replace could not be forgotten.";
             return ok(result);
           }
         }
@@ -165,9 +244,10 @@ export const memoryTools: readonly ToolDefinition[] = [
         });
         const result: Record<string, unknown> = { memory_id: written.memory_id };
         if (written.was_deduplicated) result.was_deduplicated = true;
-        if (replaces !== undefined && replaces !== written.memory_id) {
-          await forgetReplaced(backend, replaces, result);
-        }
+        const retired = [...new Set(replaces ?? [])].filter(
+          (id) => id !== written.memory_id,
+        );
+        if (retired.length > 0) await forgetReplaced(backend, retired, result);
         return ok(result);
       } catch (err) {
         return fail(err);
@@ -188,7 +268,8 @@ export const memoryTools: readonly ToolDefinition[] = [
         "{memory_id, text, at, similarity}, best first by Brain's ranking, " +
         "which weighs more than `similarity`. An old fact and its correction " +
         "can both appear: prefer what the user stated over what an agent " +
-        "recorded, and ask when unclear. " +
+        "recorded, and ask when unclear. Hits stating one claim are folded " +
+        "into the newest; `collapsed` lists the others' ids. " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {
@@ -219,14 +300,18 @@ export const memoryTools: readonly ToolDefinition[] = [
       { query, max_results, subject, scope, include_graph, include_trace, detail },
     ) => {
       try {
+        const want = max_results ?? DEFAULT_RECALL_RESULTS;
+        const folding = detail !== "full" && want <= FOLD_MAX_RESULTS;
         const answer = await backend.recall(query, {
-          max_results,
+          // Fetch twice what was asked so folding still fills `want` entries.
+          max_results: folding ? want * 2 : max_results,
           subject,
           scope,
           include_graph,
           include_trace,
         });
-        return shaped(detail, answer, recallAnswer);
+        if (!folding) return shaped(detail, answer, recallAnswer);
+        return ok(await foldedRecall(backend, answer, want));
       } catch (err) {
         return fail(err);
       }

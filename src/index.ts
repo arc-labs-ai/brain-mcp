@@ -29,14 +29,17 @@ import express, {
   type Request,
   type Response,
 } from "express";
-import { BrainBackend, type RequestScope } from "./backend/index.js";
+import { BrainBackend, EmbeddingCache, type RequestScope } from "./backend/index.js";
 import { type Config, ConfigError, loadConfig } from "./config/index.js";
 import { SERVER_NAME, SERVER_VERSION, buildServer } from "./server/index.js";
 import { CallLog } from "./server/log.js";
 
 const JSONRPC_METHOD_NOT_ALLOWED = -32000;
 /** Names this server to Brain on every backend request. */
-const BACKEND_OPTIONS = { userAgent: `${SERVER_NAME}/${SERVER_VERSION}` };
+const BACKEND_OPTIONS = {
+  userAgent: `${SERVER_NAME}/${SERVER_VERSION}`,
+  embeddings: new EmbeddingCache(),
+};
 /** JSON-RPC "Invalid Request" — the body never became a valid envelope. */
 const JSONRPC_INVALID_REQUEST = -32600;
 
