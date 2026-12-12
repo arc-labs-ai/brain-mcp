@@ -59,7 +59,7 @@ beforeAll(async () => {
         JSON.stringify({
           shape: "passages",
           evidence_complete: true,
-          memories: [{ memory_id: "42", text: "Ada likes dark roast" }],
+          memories: [{ memory_id: "42", text: "Ada likes dark roast", matched_statements: [] }],
         }),
       );
     } else if (path === "/v1/memories" && req.method === "DELETE") {
@@ -166,14 +166,17 @@ describe("brain-mcp → /v1/* contract", () => {
   it("recall → POST /v1/recall with {query, max_results} and returns hits", async () => {
     captured.length = 0;
     const c = await client();
+    const requested = 5;
     const res = await c.callTool({
       name: "recall",
-      arguments: { query: "coffee?", max_results: 5 },
+      arguments: { query: "coffee?", max_results: requested },
     });
     const req = captured.at(-1);
     expect(req?.method).toBe("POST");
     expect(req?.url).toBe("/v1/recall");
-    expect(req?.body).toEqual({ query: "coffee?", max_results: 5 });
+    // A folded recall requests twice the asked count, so folding
+    // near-duplicates still fills the requested number of entries.
+    expect(req?.body).toEqual({ query: "coffee?", max_results: requested * 2 });
     const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
     expect(text).toContain("dark roast");
     await c.close();

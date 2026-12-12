@@ -408,6 +408,12 @@ export interface LlmCredentialDto {
   created_at_unix_nanos: number;
 }
 
+export interface MatchedStatementDto {
+  text: string;
+  subject: string;
+  event_at_unix_nanos: number | null;
+}
+
 /** Answers POST /v1/procedural/materialize. */
 export interface MaterializeProceduralResponseDto {
   system_block: string;
@@ -441,6 +447,7 @@ export interface MemoryHit {
   last_accessed_at_unix_nanos: number;
   edges: RecallEdgeDto[] | null;
   contributing_retrievers: RetrieverNameDto[];
+  matched_statements: MatchedStatementDto[];
   salience_initial: number;
   access_count: number;
   lsn: number;
@@ -810,7 +817,7 @@ export interface RetractStatementResponseDto {
   will_zero_at_unix_nanos: number;
 }
 
-export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "unknown";
+export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement" | "unknown";
 
 export type RetrieverStatusDto =
   | "success"
