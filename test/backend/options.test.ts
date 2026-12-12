@@ -38,6 +38,20 @@ beforeAll(async () => {
       bodies.push(Buffer.concat(chunks).toString("utf8"));
       res.setHeader("content-type", "application/json");
       const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/v1/recall") {
+        res.end(
+          JSON.stringify({
+            shape: "passages",
+            evidence_complete: true,
+            memories: [],
+            shape_disposition: "not_declared",
+            claims: [],
+            is_final: true,
+            cumulative_count: 0,
+          }),
+        );
+        return;
+      }
       if (url.pathname === "/v1/schema") {
         const response = { namespace: "acme", schema_version: 3 };
         res.end(
