@@ -27,15 +27,33 @@ const NEAR_DUPLICATE_SCORE = 0.9;
 /** Content longer than this is not checked for a near duplicate. */
 const NEAR_DUPLICATE_MAX_CHARS = 2000;
 
-/** The stored memory closest to `content` when it is a near duplicate, else undefined. */
+/**
+ * How many recall hits the near-duplicate check reads. Recall orders hits by
+ * Brain's fused ranking, not by similarity, and a correction's own target is
+ * usually among them, so the check reads a few and takes the most similar.
+ */
+const NEAR_DUPLICATE_CANDIDATES = 3;
+
+/**
+ * The stored memory most similar to `content` when it is a near duplicate,
+ * else undefined. `excluding` is never returned: a memory being replaced is
+ * not a duplicate of its own correction.
+ */
 async function nearDuplicate(
   backend: BrainBackend,
   content: string,
+  excluding?: string,
 ): Promise<Record<string, unknown> | undefined> {
   if (content.length > NEAR_DUPLICATE_MAX_CHARS) return undefined;
   try {
-    const answer = await backend.recall(content, { max_results: 1 });
-    const best = answer.memories?.[0];
+    const answer = await backend.recall(content, {
+      max_results: NEAR_DUPLICATE_CANDIDATES,
+    });
+    let best: (typeof answer.memories)[number] | undefined;
+    for (const hit of answer.memories ?? []) {
+      if (hit.memory_id === excluding) continue;
+      if (best === undefined || hit.similarity_score > best.similarity_score) best = hit;
+    }
     if (best !== undefined && best.similarity_score >= NEAR_DUPLICATE_SCORE) {
       return memoryHit(best);
     }
@@ -43,6 +61,20 @@ async function nearDuplicate(
     // The check guards against noise; it never blocks a write.
   }
   return undefined;
+}
+
+/** Forget `memoryId`, reporting the outcome under `replaced` or `replace_failed`. */
+async function forgetReplaced(
+  backend: BrainBackend,
+  memoryId: string,
+  result: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await backend.forget(memoryId, false);
+    result.replaced = memoryId;
+  } catch (err) {
+    result.replace_failed = `${memoryId} was not forgotten: ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 export const memoryTools: readonly ToolDefinition[] = [
@@ -67,7 +99,8 @@ export const memoryTools: readonly ToolDefinition[] = [
         "announce it. NEVER store secrets, file contents, what the repo " +
         "says, or a restatement. If a stored memory already says it, nothing " +
         "is stored and `existing` names it. To correct a memory, pass its id " +
-        "as `replaces` and the old one is forgotten.",
+        "as `replaces` and the old one is forgotten; if a stored memory " +
+        "already says the correction, nothing new is stored.",
       inputSchema: {
         content: z
           .string()
@@ -104,9 +137,9 @@ export const memoryTools: readonly ToolDefinition[] = [
       { content, replaces, force, session, occurred_at_unix_nanos, subject },
     ) => {
       try {
-        if (force !== true && replaces === undefined) {
-          const existing = await nearDuplicate(backend, content);
-          if (existing !== undefined) {
+        if (force !== true) {
+          const existing = await nearDuplicate(backend, content, replaces);
+          if (existing !== undefined && replaces === undefined) {
             return ok({
               stored: false,
               existing,
@@ -114,6 +147,15 @@ export const memoryTools: readonly ToolDefinition[] = [
                 "Already known. To correct it, call again with replaces: " +
                 "its memory_id; to keep both, force: true.",
             });
+          }
+          if (existing !== undefined && replaces !== undefined) {
+            const result: Record<string, unknown> = { stored: false, existing };
+            await forgetReplaced(backend, replaces, result);
+            result.note =
+              result.replaced === undefined
+                ? "A stored memory already says this, so nothing was stored, and the memory to replace could not be forgotten."
+                : "A stored memory already says this, so nothing was stored; the replaced memory was forgotten.";
+            return ok(result);
           }
         }
         const written = await backend.remember(content, {
@@ -124,12 +166,7 @@ export const memoryTools: readonly ToolDefinition[] = [
         const result: Record<string, unknown> = { memory_id: written.memory_id };
         if (written.was_deduplicated) result.was_deduplicated = true;
         if (replaces !== undefined && replaces !== written.memory_id) {
-          try {
-            await backend.forget(replaces, false);
-            result.replaced = replaces;
-          } catch (err) {
-            result.replace_failed = `${replaces} was not forgotten: ${err instanceof Error ? err.message : String(err)}`;
-          }
+          await forgetReplaced(backend, replaces, result);
         }
         return ok(result);
       } catch (err) {
@@ -148,8 +185,10 @@ export const memoryTools: readonly ToolDefinition[] = [
       title: "Recall",
       description:
         "Ask a question, get the memories that answer it: `memories` of " +
-        "{memory_id, text, at, score}, ranked by similarity, not recency, so " +
-        "an old fact and its correction can both appear: prefer the newer. " +
+        "{memory_id, text, at, similarity}, best first by Brain's ranking, " +
+        "which weighs more than `similarity`. An old fact and its correction " +
+        "can both appear: prefer what the user stated over what an agent " +
+        "recorded, and ask when unclear. " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {
@@ -203,7 +242,9 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Forget",
       description:
-        "Delete ONE memory by id: wrong, private or noise. To correct one, `remember` with `replaces`.",
+        "Delete ONE memory by id: wrong, private or noise. When a stored " +
+        "memory already states the right fact, this alone is the correction; " +
+        "otherwise `remember` the right one with `replaces`.",
       inputSchema: {
         memory_id: z.string().min(1),
         hard: z.boolean().optional().describe("Also zero the content now."),

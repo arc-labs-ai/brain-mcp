@@ -130,7 +130,7 @@ describe("descriptions and defaults match the wire contract", () => {
     const tools = await listTools();
     const recall = tools.find((tool) => tool.name === "recall");
     const description = recall?.description ?? "";
-    expect(description).toContain("{memory_id, text, at, score}");
+    expect(description).toContain("{memory_id, text, at, similarity}");
     expect(description).toContain("evidence_complete");
     expect(description).not.toContain("answer_kind");
     // A cell-shaped answer needs a declared (subject, predicate), which the

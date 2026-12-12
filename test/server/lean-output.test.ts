@@ -25,8 +25,12 @@ interface Seen {
 const seen: Seen[] = [];
 /** The similarity the fake recall reports for its one hit. */
 let topScore = 0.5;
+/** When set, the fake recall returns these hits, in this order, instead. */
+let hits: Array<{ id: string; similarity: number }> | undefined;
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
+/** When true, the fake gateway refuses every forget as not found. */
+let forgetFails = false;
 /** Lines the per-call log wrote. */
 const logged: string[] = [];
 let server: Server;
@@ -43,9 +47,9 @@ const RECEIPT = {
 };
 
 /** A hit as the gateway sends it: the content plus scoring and log internals. */
-function gatewayHit(score: number) {
+function gatewayHit(score: number, id = "316912650057928233952118636544") {
   return {
-    memory_id: "316912650057928233952118636544",
+    memory_id: id,
     text: "The daily standup moved to 9:30.",
     similarity_score: score,
     fused_score: 0.047630902,
@@ -75,7 +79,9 @@ function reply(method: string, url: string): unknown {
     return {
       shape: "passages",
       evidence_complete: true,
-      memories: [gatewayHit(topScore)],
+      memories: hits?.map((h) => gatewayHit(h.similarity, h.id)) ?? [
+        gatewayHit(topScore),
+      ],
       shape_disposition: 0,
       claims: [],
       claims_next_cursor: [],
@@ -128,6 +134,20 @@ beforeAll(async () => {
       const method = req.method ?? "";
       const url = req.url ?? "";
       seen.push({ method, url, body: raw ? JSON.parse(raw) : undefined });
+      if (forgetFails && method === "DELETE") {
+        res.statusCode = 404;
+        res.setHeader("content-type", "application/problem+json");
+        res.end(
+          JSON.stringify({
+            type: "about:blank",
+            title: "Not Found",
+            status: 404,
+            code: "memory.not_found",
+            detail: "memory not found",
+          }),
+        );
+        return;
+      }
       if (limitedFor !== undefined) {
         res.statusCode = 429;
         res.setHeader("content-type", "application/problem+json");
@@ -160,6 +180,8 @@ afterAll(async () => {
 beforeEach(() => {
   seen.length = 0;
   topScore = 0.5;
+  hits = undefined;
+  forgetFails = false;
   limitedFor = undefined;
   logged.length = 0;
 });
@@ -223,7 +245,7 @@ describe("the tools/list listing", () => {
 });
 
 describe("read results are brief by default", () => {
-  it("recall returns id, text, when and one score per memory, and no receipt", async () => {
+  it("recall returns id, text, when and similarity per memory, and no receipt", async () => {
     const { json, text } = await call("recall", { query: "when is the standup" });
     expect(json).toEqual({
       memories: [
@@ -231,7 +253,7 @@ describe("read results are brief by default", () => {
           memory_id: "316912650057928233952118636544",
           text: "The daily standup moved to 9:30.",
           at: "2026-12-12T08:00:06Z",
-          score: 0.5,
+          similarity: 0.5,
         },
       ],
     });
@@ -274,7 +296,17 @@ describe("remember and near duplicates", () => {
     expect(json.stored).toBe(false);
     expect(json.existing.memory_id).toBe("316912650057928233952118636544");
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["POST /v1/recall"]);
-    expect(seen[0]?.body).toEqual({ query: "Standup moved to 9:30.", max_results: 1 });
+    expect(seen[0]?.body).toEqual({ query: "Standup moved to 9:30.", max_results: 3 });
+  });
+
+  it("finds a near duplicate that Brain ranked below a less similar hit", async () => {
+    hits = [
+      { id: "50", similarity: 0.7 },
+      { id: "51", similarity: 0.93 },
+    ];
+    const { json } = await call("remember", { content: "Standup moved to 9:30." });
+    expect(json.stored).toBe(false);
+    expect(json.existing.memory_id).toBe("51");
   });
 
   it("stores when the closest memory is only related", async () => {
@@ -295,17 +327,65 @@ describe("remember and near duplicates", () => {
   });
 
   it("replaces: stores the correction, then forgets the memory it corrects", async () => {
-    topScore = 0.99;
+    hits = [
+      { id: "41", similarity: 0.99 },
+      { id: "52", similarity: 0.6 },
+    ];
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
       replaces: "41",
     });
     expect(json).toEqual({ memory_id: "77", replaced: "41" });
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      "POST /v1/recall",
       "POST /v1/memories",
       "DELETE /v1/memories",
     ]);
+    expect(seen[2]?.body).toEqual({ memory_id: "41", hard: false });
+  });
+
+  it("replaces: forgets the wrong memory and writes nothing when a correct one exists", async () => {
+    hits = [
+      { id: "41", similarity: 0.97 },
+      { id: "316912650057928233952118636544", similarity: 0.95 },
+    ];
+    const { json } = await call("remember", {
+      content: "Standup is 10:00.",
+      replaces: "41",
+    });
+    expect(json.stored).toBe(false);
+    expect(json.existing.memory_id).toBe("316912650057928233952118636544");
+    expect(json.replaced).toBe("41");
+    expect(json.note).toMatch(/nothing was stored; the replaced memory was forgotten/);
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      "POST /v1/recall",
+      "DELETE /v1/memories",
+    ]);
     expect(seen[1]?.body).toEqual({ memory_id: "41", hard: false });
+  });
+
+  it("replaces: says so when the wrong memory could not be forgotten", async () => {
+    hits = [{ id: "316912650057928233952118636544", similarity: 0.95 }];
+    forgetFails = true;
+    const { json } = await call("remember", {
+      content: "Standup is 10:00.",
+      replaces: "41",
+    });
+    expect(json.stored).toBe(false);
+    expect(json.replaced).toBeUndefined();
+    expect(json.replace_failed).toMatch(/^41 was not forgotten/);
+    expect(json.note).toMatch(/could not be forgotten/);
+  });
+
+  it("replaces with force: stores without checking, then forgets", async () => {
+    hits = [{ id: "316912650057928233952118636544", similarity: 0.99 }];
+    const { json } = await call("remember", {
+      content: "Standup is 10:00.",
+      replaces: "41",
+      force: true,
+    });
+    expect(json).toEqual({ memory_id: "77", replaced: "41" });
+    expect(seen.map((s) => s.url)).toEqual(["/v1/memories", "/v1/memories"]);
   });
 });
 

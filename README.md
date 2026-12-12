@@ -166,16 +166,17 @@ and `create_relation`: entity updates, renames, merges, unmerges and deletes,
 relation supersedes and deletes, statement supersedes, deletes and retracts,
 `delete_space`, `delete_session` and `encode_vector` are refused with
 `is not supported on an exact space`. Nothing is superseded automatically; to
-correct a fact, `remember` the corrected one with `replaces` naming the memory
-that states the wrong one (it is forgotten once the new one is stored), and
-optionally `create_statement` citing the new memory as `evidence`. A space that does not exist is created on first use when the key
+correct a fact, `forget` the memory that states the wrong one when another
+stored memory already states the right one; otherwise `remember` the corrected
+one with `replaces` naming the wrong one (it is forgotten once the new one is
+stored), and optionally `create_statement` citing the new memory as `evidence`. A space that does not exist is created on first use when the key
 allows it.
 
 **Memory** — The core loop. Most agents only ever call the first three.
 
 Read tools that return memories, statements, entities or relations answer in a
 brief form: the content, the ids other tools take, when it happened or holds,
-and one relevance score. Pass `detail: "full"` for every stored field and the
+and, for a recall hit, its `similarity`. Pass `detail: "full"` for every stored field and the
 timing receipt. Those tools are `recall`, `list_memories`, `list_statements`,
 `get_statement`, `statement_history`, `get_relation`, `list_entities`,
 `get_entity` and `entity_relations`. No tool result carries the receipt by
@@ -183,8 +184,8 @@ default.
 
 | Tool | Args | What it does |
 |---|---|---|
-| `remember` | `content`, `replaces?`, `force?` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `subject?` names the end user it is filed under. Returns the memory id. It first recalls its own content: when a stored memory scores 0.9 or more it stores nothing and returns that memory as `existing`. `replaces` stores a correction and forgets the memory it corrects; `force` stores regardless. |
-| `recall` | `query`, `max_results?`, `detail?` | Retrieve the memories that answer a query, ranked by similarity, as `{memory_id, text, at, score}`. An old fact and its correction can both appear. |
+| `remember` | `content`, `replaces?`, `force?` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `subject?` names the end user it is filed under. Returns the memory id. It first recalls its own content: when one of the top 3 hits has a similarity of 0.9 or more it stores nothing and returns that memory as `existing`. `replaces` stores a correction and forgets the memory it corrects; the check then skips that memory, and when another stored memory already says the correction it forgets the replaced one, stores nothing and returns the other as `existing`. `force` stores regardless. |
+| `recall` | `query`, `max_results?`, `detail?` | Retrieve the memories that answer a query, as `{memory_id, text, at, similarity}`, best first by Brain's ranking. That ranking fuses several retrievers and adjusts for recency and diversity, so `similarity` (the vector similarity alone) need not decrease down the list. An old fact and its correction can both appear. |
 | `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. The second half of correcting a fact, after `remember`ing the corrected one. |
 | `list_memories` | `limit?`, `cursor?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
 | `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |

@@ -5,7 +5,7 @@
  * log positions, extractor bookkeeping and timing alongside its content; over
  * a recall that was three quarters of every hit. The brief form keeps the
  * content, the ids an agent passes back to other tools, when a thing happened
- * or holds, and one relevance score. `detail: "full"` returns the backend's
+ * or holds, and a memory hit's similarity. `detail: "full"` returns the backend's
  * body unchanged.
  *
  * Instants are ISO-8601 to the second. A zero or absent instant means "unset"
@@ -63,14 +63,19 @@ function memoryAt(m: Row): string | undefined {
   return isoFromNanos(m.occurred_at_unix_nanos) ?? isoFromNanos(m.created_at_unix_nanos);
 }
 
-/** One recall hit: id, text, when, relevance — and its graph when asked for. */
+/**
+ * One recall hit: id, text, when, similarity — and its graph when asked for.
+ * Hits arrive in Brain's ranked order, which fuses several retrievers and
+ * post-fusion adjustments; `similarity` is the vector similarity alone, so it
+ * need not decrease down the list.
+ */
 export function memoryHit(value: unknown): Row {
   const m = row(value);
   return present({
     memory_id: m.memory_id,
     text: m.text,
     at: memoryAt(m),
-    score: score(m.similarity_score),
+    similarity: score(m.similarity_score),
     graph: m.graph,
   });
 }
