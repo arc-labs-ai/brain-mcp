@@ -63,12 +63,9 @@ function literal(
         : issue(parsed.error.issues[0]?.message ?? "unix_nanos takes an instant");
     }
     case "blob":
-      return Array.isArray(raw) &&
-        raw.every(
-          (b) => Number.isInteger(b) && (b as number) >= 0 && (b as number) <= 255,
-        )
-        ? { type, value: raw as number[] }
-        : issue("blob takes an array of bytes 0-255");
+      return typeof raw === "string" && /^(?:[0-9a-f]{2})*$/.test(raw)
+        ? { type, value: raw }
+        : issue("blob takes lowercase hex bytes");
   }
 }
 
@@ -155,17 +152,7 @@ const relationFields = {
     .describe("Opaque lowercase hex bytes, not JSON. Refused on a created space."),
 };
 
-/**
- * Retirement reasons, by name rather than by number. The wire takes a byte in
- * `1..=4` and refuses `0`.
- */
-const RETIRE_REASON = {
-  source_memory_forgotten: 1,
-  user_request: 2,
-  schema_invalidation: 3,
-  extractor_retraction: 4,
-} as const;
-
+/** Why a statement or relation is retired; `user_request` when omitted. */
 const retireReason = z
   .enum([
     "source_memory_forgotten",
@@ -174,10 +161,6 @@ const retireReason = z
     "extractor_retraction",
   ])
   .optional();
-
-function reasonByte(name: keyof typeof RETIRE_REASON | undefined): number {
-  return RETIRE_REASON[name ?? "user_request"];
-}
 
 const REFUSED_ON_SPACE = "Refused on a created space.";
 
@@ -382,7 +365,7 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       try {
         return ok(
           await backend.deleteStatement(statement_id, {
-            reason: reasonByte(reason),
+            reason,
             message,
           }),
         );
@@ -411,7 +394,7 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       try {
         return ok(
           await backend.retractStatement(statement_id, {
-            reason: reasonByte(reason),
+            reason,
             message,
           }),
         );
@@ -487,7 +470,7 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       try {
         return ok(
           await backend.deleteRelation(relation_id, {
-            reason: reasonByte(reason),
+            reason,
             message,
           }),
         );

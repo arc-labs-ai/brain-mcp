@@ -48,50 +48,15 @@ const RENAME_ALL = new Map([
   ["UPPERCASE", (s) => s.toUpperCase()],
 ]);
 
-/** A repr enum's JSON form: its integer discriminant. */
-const DISCRIMINANT = "number";
-
-const KNOWN_UNKNOWN_REASON = '"rebuilding" | "unavailable"';
-
 /**
  * Types brain-edge's DTOs borrow from brain-db-sdk's wire module
- * (`brain_db_sdk::wire::types`). The contract names them on fields but defines
- * none of them, so their JSON form is stated here, keyed by the shape string
- * the contract carries. A borrowed name missing from this table still stops
- * the refresh.
- *
- * The traces are `unknown`: this server passes them through and reads no field
- * of them.
+ * (`brain_db_sdk::wire::types`), keyed by the shape string the contract
+ * carries, with the JSON form to state for each. The contract names such a type
+ * on a field but defines none of them. Every DTO the edge answers with is its
+ * own today, so the table is empty; a borrowed name missing from it stops the
+ * refresh.
  */
-const BORROWED = new Map([
-  ["ClaimStateWire", { name: "ClaimStateWire", ts: DISCRIMINANT }],
-  ["EdgeKindWire", { name: "EdgeKindWire", ts: DISCRIMINANT }],
-  ["EmptyReasonWire", { name: "EmptyReasonWire", ts: DISCRIMINANT }],
-  ["MemoryKindWire", { name: "MemoryKindWire", ts: DISCRIMINANT }],
-  ["MemoryListSortWire", { name: "MemoryListSortWire", ts: DISCRIMINANT }],
-  ["MemoryListTimeAxisWire", { name: "MemoryListTimeAxisWire", ts: DISCRIMINANT }],
-  ["RetrieverNameWire", { name: "RetrieverNameWire", ts: DISCRIMINANT }],
-  ["ShapeDispositionWire", { name: "ShapeDispositionWire", ts: DISCRIMINANT }],
-  ["StageKind", { name: "StageKind", ts: DISCRIMINANT }],
-  ["WaitMode", { name: "WaitMode", ts: DISCRIMINANT }],
-  ["WantWire", { name: "WantWire", ts: DISCRIMINANT }],
-  ["EncodeTrace", { name: "EncodeTrace", ts: "unknown" }],
-  ["Box<RecallTrace>", { name: "RecallTrace", ts: "unknown" }],
-  [
-    "Known<SpaceCounts>",
-    {
-      name: "KnownSpaceCounts",
-      ts: `\n  | {\n      state: "exact";\n      value: { memories: number; entities: number; relations: number; sessions: number };\n    }\n  | { state: "unknown"; reason: ${KNOWN_UNKNOWN_REASON} }`,
-    },
-  ],
-  [
-    "Known<StoreClassBytes>",
-    {
-      name: "KnownStoreClassBytes",
-      ts: `\n  | {\n      state: "exact";\n      value: { records: number; vectors: number; lexical: number; graph: number };\n    }\n  | { state: "unknown"; reason: ${KNOWN_UNKNOWN_REASON} }`,
-    },
-  ],
-]);
+const BORROWED = new Map();
 
 /** Whether a contract `unparsed` entry is a field typed with a borrowed type. */
 export function isBorrowedReference(item) {
@@ -303,9 +268,10 @@ function renderEnum(contract, name, doc) {
         `${name}: variants carry fields but the enum is untagged, so nothing in the JSON says which variant it is.`,
       );
     }
-    const members = union.variants.map(
-      (variant) => `  | ${JSON.stringify(rename(variant.name))}`,
-    );
+    const names = union.variants.map((variant) => JSON.stringify(rename(variant.name)));
+    const inline = `export type ${name} = ${names.join(" | ")};`;
+    if (inline.length <= LINE_WIDTH) return [...docComment(doc), inline];
+    const members = names.map((member) => `  | ${member}`);
     return [...docComment(doc), `export type ${name} =`, ...members].map(
       (line, i, all) => (i === all.length - 1 ? `${line};` : line),
     );

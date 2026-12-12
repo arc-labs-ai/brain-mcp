@@ -22,7 +22,11 @@
 import {
   BrainHttpClient,
   type EdgeKind,
+  type MemoryKind,
   NO_HTTP_RETRY,
+  type Named,
+  type RecallScope,
+  type RetireReason,
   type StatementObject,
   type StatementValue,
 } from "@brain-db/sdk/http";
@@ -199,7 +203,7 @@ export interface RecallOptions {
   /** Narrow the cue to claims about one subject. */
   subject?: string;
   /** `space` (default, the addressed space); `namespace` is refused on a space. */
-  scope?: string;
+  scope?: RecallScope;
   /** Return the read-pipeline trace. Large — it grows with the space, not with
    *  `max_results`. */
   include_trace?: boolean;
@@ -252,7 +256,7 @@ export interface ResolveEntityOptions {
 /** `POST /v1/entities/{id}/traverse`. */
 export interface TraverseOptions {
   /** `outgoing` (default), `incoming`, or `both`. */
-  direction?: string;
+  direction?: "outgoing" | "incoming" | "both";
   /** Relation types to follow; empty follows every type. */
   relation_types?: string[];
   max_depth?: number;
@@ -264,8 +268,8 @@ export interface TraverseOptions {
 export interface EntityRelationsOptions {
   limit?: number;
   cursor?: string;
-  /** `from`/outgoing (default) or `to`/incoming. */
-  direction?: string;
+  /** `from` (default): the entity is the source; `to`: it is the target. */
+  direction?: "from" | "to";
   /** Relation-type filter. Sent as `type`, which is the query field's name. */
   relation_type?: string;
   include_superseded?: boolean;
@@ -582,7 +586,7 @@ export class BrainBackend {
     modelFingerprint: string,
     opts: {
       session?: number;
-      kind?: number;
+      kind?: Named<MemoryKind>;
       salience_hint?: number;
       deduplicate?: boolean;
     } = {},
@@ -969,7 +973,7 @@ export class BrainBackend {
   /** Soft-tombstone a claim, keeping the row for audit. */
   async deleteStatement(
     statementId: string,
-    opts: { reason?: number; message?: string } = {},
+    opts: { reason?: RetireReason; message?: string } = {},
   ): Promise<RouteResponse<"DELETE /v1/statements/{id}">> {
     return wire(await this.sdk().tombstoneStatement(statementId, opts));
   }
@@ -980,7 +984,7 @@ export class BrainBackend {
    *  survives, which is not a difference to hide in a flag. */
   async retractStatement(
     statementId: string,
-    opts: { reason?: number; message?: string } = {},
+    opts: { reason?: RetireReason; message?: string } = {},
   ): Promise<RouteResponse<"POST /v1/statements/{id}/retract">> {
     return wire(await this.sdk().retractStatement(statementId, opts));
   }
@@ -1022,7 +1026,7 @@ export class BrainBackend {
   /** Tombstone an edge. */
   async deleteRelation(
     relationId: string,
-    opts: { reason?: number; message?: string } = {},
+    opts: { reason?: RetireReason; message?: string } = {},
   ): Promise<RouteResponse<"DELETE /v1/relations/{id}">> {
     return wire(await this.sdk().tombstoneRelation(relationId, opts));
   }
@@ -1239,7 +1243,7 @@ export class BrainBackend {
     opts: {
       from_lsn?: number;
       sessions?: number[];
-      kinds?: string[];
+      kinds?: Named<MemoryKind>[];
       memories?: string[];
       include_history?: boolean;
     },

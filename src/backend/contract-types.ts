@@ -33,8 +33,17 @@ export interface CapabilitiesDto {
   vector_dim: number;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type ClaimStateWire = number;
+export type ClaimStateDto =
+  | "current"
+  | "superseded"
+  | "contested"
+  | "stale"
+  | "unsupported"
+  | "retracted"
+  | "voided"
+  | "unknown";
+
+export type CoverageDto = "empty" | "covered" | "behind" | "diverged" | "unknown";
 
 /** Answers POST /v1/entities. */
 export interface CreateEntityResponseDto {
@@ -58,25 +67,32 @@ export interface DeleteLlmCredentialDto {
   deleted: boolean;
 }
 
+export type DropReasonDto =
+  | "filter"
+  | "exclude"
+  | "budget"
+  | "diversity"
+  | "lane_declined"
+  | "unknown";
+
+export type EdgeEndKindDto = "memory" | "entity" | "unknown";
+
 export interface EdgeEventDto {
-  from_kind: number;
+  from_kind: EdgeEndKindDto;
   from_id: string;
-  to_kind: number;
+  to_kind: EdgeEndKindDto;
   to_id: string;
-  edge_kind_tag: number;
-  edge_kind_byte: number;
+  kind: string;
   relation_type_id: number | null;
   weight: number;
   relation_id: string | null;
   superseded_relation_id: string | null;
-  origin: number;
+  origin: EdgeOriginDto;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type EdgeKindWire = number;
+export type EdgeOriginDto = "explicit" | "auto_derived" | "unknown";
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type EmptyReasonWire = number;
+export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
 
 /**
  * Answers:
@@ -88,7 +104,7 @@ export interface EncodeResponseDto {
   memory_id: string;
   was_deduplicated: boolean;
   salience: number;
-  kind: number;
+  kind: MemoryKindDto;
   created_at_unix_nanos: number;
   auto_edges_added: number;
   lsn: number;
@@ -96,13 +112,63 @@ export interface EncodeResponseDto {
   session_id: number;
   edges_out_count: number;
   embedding_model_fp: string;
-  pending_stages: StageKind[];
+  pending_stages: StageKindDto[];
   has_active_schema: boolean;
-  trace?: EncodeTrace;
+  trace?: EncodeTraceDto;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type EncodeTrace = unknown;
+export interface EncodeTraceArtifactsDto {
+  entities: EncodeTraceEntityDto[];
+  statements: EncodeTraceStatementDto[];
+  relations: EncodeTraceRelationDto[];
+  indexes: EncodeTraceIndexDto[];
+  dedup: EncodeTraceDedupDto;
+}
+
+export interface EncodeTraceDedupDto {
+  was_deduplicated: boolean;
+  matched_memory_id: string | null;
+}
+
+export interface EncodeTraceDto {
+  stages: EncodeTraceStageDto[];
+  artifacts: EncodeTraceArtifactsDto;
+  total_latency_us: number;
+}
+
+export interface EncodeTraceEntityDto {
+  id: string;
+  name: string | null;
+  type_qname: string;
+}
+
+export interface EncodeTraceIndexDto {
+  name: string;
+  status: TraceStatusDto;
+}
+
+export interface EncodeTraceRelationDto {
+  source_name: string | null;
+  predicate: string;
+  target_name: string | null;
+}
+
+export interface EncodeTraceStageDto {
+  name: string;
+  status: TraceStatusDto;
+  latency_us: number;
+  detail: string;
+  artifact?: StageArtifactDto;
+}
+
+export interface EncodeTraceStatementDto {
+  id: string;
+  subject_name: string | null;
+  predicate: string;
+  object_name: string | null;
+  confidence: number;
+  event_at_unix_nanos?: number;
+}
 
 /**
  * Answers:
@@ -136,10 +202,12 @@ export interface ExtractorDto {
   extractor_id: number;
   namespace: string;
   name: string;
-  kind: number;
+  kind: ExtractorKindDto;
   schema_version: number;
   created_at_unix_nanos: number;
 }
+
+export type ExtractorKindDto = "pattern" | "classifier" | "llm" | "unknown";
 
 /** Answers DELETE /v1/memories. */
 export interface ForgetResponseDto {
@@ -195,7 +263,7 @@ export type GraphEventDto =
   | {
       type: "statement_created";
       statement_id: string;
-      kind: number;
+      kind: string;
       subject: string;
       predicate: string;
       confidence: number;
@@ -247,21 +315,18 @@ export interface InferenceStepDto {
   inference_kind: string;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type KnownSpaceCounts =
-  | {
-      state: "exact";
-      value: { memories: number; entities: number; relations: number; sessions: number };
-    }
-  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+export type KnownBytesDto =
+  | { state: "exact"; value: StoreClassBytesDto }
+  | { state: "unknown"; reason: UnknownReasonDto };
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type KnownStoreClassBytes =
-  | {
-      state: "exact";
-      value: { records: number; vectors: number; lexical: number; graph: number };
-    }
-  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+export type KnownCountsDto =
+  | { state: "exact"; value: SpaceCountsDto }
+  | { state: "unknown"; reason: UnknownReasonDto };
+
+export interface LaneScoreDto {
+  retriever: RetrieverNameDto;
+  score: number;
+}
 
 /** Answers POST /v1/links. */
 export interface LinkResponseDto {
@@ -310,7 +375,6 @@ export interface ListSchemasResponseDto {
 /** Answers GET /v1/sessions. */
 export interface ListSessionsResponseDto {
   space_id: string;
-  brain_space_id: string;
   sessions: SessionSummaryDto[];
 }
 
@@ -341,7 +405,7 @@ export interface LlmCredentialDto {
   model: string;
   base_url: string;
   fingerprint: string;
-  created_at_unix_secs: number;
+  created_at_unix_nanos: number;
 }
 
 /** Answers POST /v1/procedural/materialize. */
@@ -369,14 +433,14 @@ export interface MemoryHit {
   rerank_score: number | null;
   confidence: number;
   salience: number;
-  kind: number;
+  kind: MemoryKindDto;
   created_at_unix_nanos: number;
   graph?: RecallGraphDto;
-  space_id: string;
+  space_id: string | null;
   session_id: number;
   last_accessed_at_unix_nanos: number;
   edges: RecallEdgeDto[] | null;
-  contributing_retrievers: RetrieverNameWire[];
+  contributing_retrievers: RetrieverNameDto[];
   salience_initial: number;
   access_count: number;
   lsn: number;
@@ -397,11 +461,13 @@ export interface MemoryInspectDto {
   edges_truncated: boolean;
 }
 
+export type MemoryKindDto = "episodic" | "semantic" | "consolidated" | "unknown";
+
 export interface MemoryListItemDto {
   memory_id: string;
   text: string;
-  kind: number;
-  state: number;
+  kind: MemoryKindDto;
+  state: MemoryStateDto;
   created_at_unix_nanos: number;
   occurred_at_unix_nanos: number;
   last_accessed_at_unix_nanos: number;
@@ -422,6 +488,8 @@ export interface MemoryListPageDto {
   is_final: boolean;
   next_cursor?: string;
 }
+
+export type MemoryStateDto = "active" | "tombstoned" | "unknown";
 
 /** Answers POST /v1/entities/{id}/merge. */
 export interface MergeEntityResponseDto {
@@ -455,13 +523,22 @@ export interface PlanStepDto {
   estimated_distance_to_goal: number;
 }
 
+export type ProjectorDropCauseDto =
+  | "not_memory_backed"
+  | "statement_has_no_evidence_memory"
+  | "duplicate_memory"
+  | "memory_row_missing"
+  | "memory_tombstoned"
+  | "out_of_caller_scope"
+  | "unknown";
+
 /** Answers PUT /v1/llm-credential. */
 export interface PutLlmCredentialDto {
   provider: string;
   model: string;
   base_url: string;
   fingerprint: string;
-  created_at: number;
+  created_at_unix_nanos: number;
 }
 
 /** Answers POST /v1/query/explain. */
@@ -475,6 +552,14 @@ export interface QueryTraceResponseDto {
   trace_text: string;
   total_latency_ms: number;
 }
+
+export type ReadStrategyDto =
+  | "rescore"
+  | "codes_then_rescore"
+  | "resident_hnsw"
+  | "shared_hnsw"
+  | "mixed"
+  | "unknown";
 
 /** Answers POST /v1/reason. */
 export interface ReasonResponseDto {
@@ -492,8 +577,8 @@ export interface RecallClaimDto {
   statement_id: string;
   object_label: string;
   object_entity_id?: string;
-  state: ClaimStateWire;
-  tier: number;
+  state: ClaimStateDto;
+  tier: TrustTierDto;
   confidence: number;
   valid_from_unix_nanos: number;
   valid_to_unix_nanos: number;
@@ -502,7 +587,7 @@ export interface RecallClaimDto {
 
 export interface RecallEdgeDto {
   target: string;
-  kind: EdgeKindWire;
+  kind: string;
   weight: number;
 }
 
@@ -529,16 +614,16 @@ export interface RecallResponseDto {
   shape: string;
   evidence_complete: boolean;
   memories: MemoryHit[];
-  shape_disposition: ShapeDispositionWire;
-  empty_reason?: EmptyReasonWire;
-  emptied_by_state?: ClaimStateWire;
+  shape_disposition: ShapeDispositionDto;
+  empty_reason?: EmptyReasonDto;
+  emptied_by_state?: ClaimStateDto;
   cell?: RecallCellDto;
   claims: RecallClaimDto[];
-  claims_next_cursor: number[];
+  claims_next_cursor?: string;
   is_final: boolean;
   cumulative_count: number;
   estimated_remaining?: number;
-  trace?: RecallTrace;
+  trace?: RecallTraceDto;
 }
 
 export interface RecallStatementDto {
@@ -551,8 +636,123 @@ export interface RecallStatementDto {
   event_at_unix_nanos?: number;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type RecallTrace = unknown;
+export interface RecallTraceAssemblyDto {
+  graph_only_demoted: string[];
+  statement_sourced: RecallTraceStatementSourceDto[];
+  projector_dropped: RecallTraceProjectorDropDto[];
+  order_into_resolution: string[];
+}
+
+export interface RecallTraceCandidateDto {
+  kind: TraceItemKindDto;
+  id: string;
+  text: string;
+  score: number;
+}
+
+export interface RecallTraceDto {
+  retrievers: RecallTraceRetrieverDto[];
+  space_reads: RecallTraceSpaceReadDto[];
+  filter_chain: RecallTraceFilterChainDto;
+  rerank: RecallTraceRerankDto | null;
+  total_latency_ms: number;
+  fusion: RecallTraceFusionDto | null;
+  assembly: RecallTraceAssemblyDto;
+  resolution: RecallTraceResolutionDto;
+  embed: RecallTraceEmbedDto;
+}
+
+export interface RecallTraceEmbedDto {
+  cue_latency_ms: number;
+  query_latency_ms: number;
+  query_reused_cue: boolean;
+  query_hedge_fired: boolean;
+  query_hedge_won: boolean;
+}
+
+export interface RecallTraceFilterChainDto {
+  before: number;
+  after_type: number;
+  after_temporal: number;
+  after_confidence: number;
+  after_tombstone: number;
+  after_supersession: number;
+  after_as_of: number;
+  after_limit: number;
+  dropped_by_type: string[];
+  dropped_by_temporal: string[];
+  dropped_by_confidence: string[];
+  dropped_by_tombstone: string[];
+  dropped_by_supersession: TraceItemDto[];
+  dropped_by_as_of: TraceItemDto[];
+  dropped_by_limit: TraceItemDto[];
+}
+
+export interface RecallTraceFusionDto {
+  items: RecallTraceFusionItemDto[];
+}
+
+export interface RecallTraceFusionItemDto {
+  memory_id: string;
+  rrf_score: number;
+  lane_scores: LaneScoreDto[];
+}
+
+export interface RecallTraceGapDto {
+  item: TraceItemDto;
+  reason: DropReasonDto | null;
+}
+
+export interface RecallTraceProjectorDropDto {
+  item: TraceItemDto;
+  cause: ProjectorDropCauseDto;
+}
+
+export interface RecallTraceRerankDto {
+  applied: boolean;
+  candidates: number;
+  latency_ms: number;
+  before_order: string[];
+  after_order: string[];
+}
+
+export interface RecallTraceResolutionDto {
+  outcome: ResolutionOutcomeDto;
+  gaps: RecallTraceGapDto[];
+}
+
+export interface RecallTraceRetrieverDto {
+  name: RetrieverNameDto;
+  status: RetrieverStatusDto;
+  status_detail: string;
+  latency_ms: number;
+  candidate_count: number;
+  candidates: RecallTraceCandidateDto[];
+}
+
+export interface RecallTraceSpaceReadDto {
+  space_id: string | null;
+  tip: RecallTraceSpaceTipDto | null;
+  coverage: CoverageDto;
+  strategy: ReadStrategyDto;
+  frames_opened: number | null;
+  rows_scored: number | null;
+  rows_dropped_dead: number | null;
+  hits: number;
+  latency_micros: number;
+}
+
+export interface RecallTraceSpaceTipDto {
+  frames: number;
+  rows: number;
+}
+
+export interface RecallTraceStatementSourceDto {
+  memory_id: string;
+  statement_id: string;
+  fused_rank: number;
+  fused_score: number;
+}
 
 /** Answers GET /v1/relations/{id}. */
 export interface RelationDetailDto {
@@ -575,10 +775,30 @@ export interface RelationDetailDto {
   tombstoned: boolean;
 }
 
+export type ResolutionOutcomeDto =
+  | "not_declared"
+  | "honoured"
+  | "displaced_contested"
+  | "displaced_empty_no_cell"
+  | "displaced_empty_no_current_claim"
+  | "displaced_empty_not_in_force"
+  | "displaced_one_current_claim"
+  | "displaced_multi_valued"
+  | "unknown";
+
+export type ResolutionTierDto =
+  | "none"
+  | "exact"
+  | "fuzzy"
+  | "embedding"
+  | "disambiguated"
+  | "created"
+  | "unknown";
+
 /** Answers POST /v1/entities/resolve. */
 export interface ResolveEntityResponseDto {
   outcome: string;
-  tier: number;
+  tier: ResolutionTierDto;
   confidence: number;
   entity_id: string | null;
   candidate_ids: string[];
@@ -590,19 +810,27 @@ export interface RetractStatementResponseDto {
   will_zero_at_unix_nanos: number;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type RetrieverNameWire = number;
+export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "unknown";
+
+export type RetrieverStatusDto =
+  | "success"
+  | "skipped"
+  | "timeout"
+  | "failure"
+  | "unknown";
 
 /** Answers DELETE /v1/schema/{kind}/{name}. */
 export interface SchemaDropResponseDto {
   namespace: string;
   schema_version: number;
-  target_kind: number;
+  target_kind: SchemaDropTargetDto;
   target_name: string;
   dropped: boolean;
   live_rows: number;
   validation_errors: SchemaErrorDto[];
 }
+
+export type SchemaDropTargetDto = "predicate" | "relation_type" | "unknown";
 
 /** Answers GET /v1/schema. */
 export interface SchemaDto {
@@ -619,7 +847,7 @@ export interface SchemaErrorDto {
   line: number;
   column: number;
   length: number;
-  severity: number;
+  severity: SchemaSeverityDto;
 }
 
 /** Answers PUT /v1/schema. */
@@ -629,6 +857,8 @@ export interface SchemaReplaceDto {
   dropped_count: number;
   validation_errors: SchemaErrorDto[];
 }
+
+export type SchemaSeverityDto = "info" | "warning" | "error" | "unknown";
 
 /** Answers POST /v1/schema. */
 export interface SchemaUploadDto {
@@ -655,7 +885,6 @@ export interface SchemaVersionDto {
 /** Answers DELETE /v1/sessions/{id}. */
 export interface SessionErasedDto {
   space_id: string;
-  brain_space_id: string;
   session_id: number;
   existed: boolean;
   memories_forgotten: number;
@@ -664,7 +893,6 @@ export interface SessionErasedDto {
 /** Answers POST /v1/sessions. */
 export interface SessionProvisionDto {
   space_id: string;
-  brain_space_id: string;
   session_id: number;
   created: boolean;
   created_at_unix_nanos: number;
@@ -680,19 +908,25 @@ export interface SessionSummaryDto {
   memory_count: number;
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type ShapeDispositionWire = number;
+export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced" | "unknown";
+
+export interface SpaceCountsDto {
+  memories: number;
+  entities: number;
+  relations: number;
+  sessions: number;
+}
 
 /** Answers DELETE /v1/spaces. */
 export interface SpaceErasedDto {
-  space: string;
+  space_id: string;
   existed: boolean;
   memories_forgotten: number;
 }
 
 /** Answers POST /v1/spaces. */
 export interface SpaceProvisionDto {
-  space: string;
+  space_id: string;
   created: boolean;
   created_at_unix_nanos: number;
   last_active_unix_nanos: number;
@@ -702,13 +936,13 @@ export interface SpaceProvisionDto {
 
 /** Answers GET /v1/spaces/{space}/state. */
 export interface SpaceStateDto {
-  counts: KnownSpaceCounts;
-  stored_bytes: KnownStoreClassBytes;
+  counts: KnownCountsDto;
+  stored_bytes: KnownBytesDto;
   stats_epoch: number;
 }
 
 export interface SpaceSummaryDto {
-  space: string;
+  space_id: string;
   created_at_unix_nanos: number;
   last_active_unix_nanos: number;
   memory_count: number;
@@ -759,12 +993,11 @@ export interface StageKeywordFieldDto {
   terms: string[];
 }
 
-/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
-export type StageKind = number;
+export type StageKindDto = "auto_edge" | "temporal_edge" | "extractor";
 
 export interface StageRecordDto {
   memory_id: string;
-  kind: number;
+  kind: MemoryKindDto;
   salience: number;
   created_at_unix_nanos: number;
   occurred_at_unix_nanos: number;
@@ -794,7 +1027,7 @@ export interface StatementDetailDto {
   extracted_at_unix_nanos: number;
   schema_version: number;
   tombstoned_at_unix_nanos: number;
-  tombstone_reason: number;
+  tombstone_reason: TombstoneReasonDto;
 }
 
 /** Answers GET /v1/statements/{id}/history. */
@@ -817,7 +1050,14 @@ export type StatementValueDto =
   | { type: "float"; value: number }
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: number }
-  | { type: "blob"; value: number[] };
+  | { type: "blob"; value: string };
+
+export interface StoreClassBytesDto {
+  records: number;
+  vectors: number;
+  lexical: number;
+  graph: number;
+}
 
 /** Answers GET /v1/subscribe (one event of the stream, not a body). */
 export interface SubscriptionEventDto {
@@ -825,7 +1065,7 @@ export interface SubscriptionEventDto {
   memory_id: string;
   session_id: number;
   text: string;
-  kind: number;
+  kind: MemoryKindDto;
   salience: number;
   timestamp_unix_nanos: number;
   lsn: number;
@@ -854,6 +1094,16 @@ export interface TombstoneEntityResponseDto {
   tombstoned_at_unix_nanos: number;
 }
 
+export type TombstoneReasonDto =
+  | "none"
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction"
+  | "retract"
+  | "retention_expired"
+  | "unknown";
+
 /** Answers DELETE /v1/relations/{id}. */
 export interface TombstoneRelationResponseDto {
   tombstoned_at_unix_nanos: number;
@@ -863,6 +1113,15 @@ export interface TombstoneRelationResponseDto {
 export interface TombstoneStatementResponseDto {
   tombstoned_at_unix_nanos: number;
 }
+
+export interface TraceItemDto {
+  kind: TraceItemKindDto;
+  id: string;
+}
+
+export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation" | "unknown";
+
+export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout" | "unknown";
 
 export interface TraversalPathDto {
   steps: TraversalStepDto[];
@@ -883,6 +1142,10 @@ export interface TraverseResponseDto {
   truncated: boolean;
 }
 
+export type TrustTierDto = "reported" | "observed" | "asserted" | "curated" | "unknown";
+
+export type UnknownReasonDto = "rebuilding" | "unavailable";
+
 /** Answers DELETE /v1/links. */
 export interface UnlinkResponseDto {
   source: string;
@@ -900,8 +1163,7 @@ export interface UnmergeEntityResponseDto {
 export interface WhoamiDto {
   namespace: string;
   space_id: string;
-  space: string | null;
-  brain_space_id: string;
+  space: string;
   permissions: PermissionsDto;
 }
 

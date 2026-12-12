@@ -348,12 +348,9 @@ export const memoryTools: readonly ToolDefinition[] = [
           .describe("The index's embedding model id; ask the operator."),
         session: z.number().int().nonnegative().optional(),
         kind: z
-          .number()
-          .int()
-          .min(0)
-          .max(1)
+          .enum(["episodic", "semantic"])
           .optional()
-          .describe("0 episodic (default), 1 semantic."),
+          .describe("`episodic` (default) or `semantic`."),
         salience_hint: z.number().min(0).max(1).optional(),
         deduplicate: z
           .boolean()

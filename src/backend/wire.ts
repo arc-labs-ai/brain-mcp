@@ -1,16 +1,12 @@
 /**
  * The SDK's results, in the form an agent reads: Brain's wire field names.
  *
- * `@brain-db/sdk` speaks camelCase, with 64-bit integers as `bigint`, ids as
- * byte arrays and stage timings as `Map`s. Tool arguments and tool output use
- * the edge's snake_case names, so a field an agent reads in one call is the
- * field it passes to the next. Integers that fit a JSON number are numbers;
+ * `@brain-db/sdk` speaks camelCase, with 64-bit integers as `bigint`. Tool
+ * arguments and tool output use the edge's snake_case names, so a field an
+ * agent reads in one call is the field it passes to the next. Integers that fit a JSON number are numbers;
  * wider ones stay `bigint` and are written with every digit by {@link toJson}.
- * A server request id is the 32-digit hex the edge sends, and a receipt's
- * stage timings are keyed by stage name, as on the wire.
+ * A server request id is the 32-digit hex the edge sends.
  */
-
-import { receiptStageName } from "@brain-db/sdk/http";
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -30,14 +26,6 @@ function requestIdHex(id: bigint): string {
 /** A field whose wire form differs from the generic rule. */
 function fieldToWire(key: string, value: unknown): unknown {
   if (key === "serverRequestId" && typeof value === "bigint") return requestIdHex(value);
-  if (key === "stagesUs" && value instanceof Map) {
-    return Object.fromEntries(
-      Array.from(value, ([stage, micros]) => [
-        receiptStageName(Number(stage)) ?? String(stage),
-        toWire(micros),
-      ]),
-    );
-  }
   return toWire(value);
 }
 

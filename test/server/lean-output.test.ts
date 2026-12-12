@@ -34,7 +34,7 @@ let baseUrl: string;
 
 /** A receipt as brain-edge attaches it to every answer. */
 const RECEIPT = {
-  op: 33,
+  op: "recall",
   server_request_id: "5eed000100030000000000000000002a",
   replayed: false,
   stages_us: { embed: 220, retrieve: 637 },
@@ -240,7 +240,7 @@ describe("read results are brief by default", () => {
 
   it('recall with detail: "full" returns the backend body unchanged', async () => {
     const { json } = await call("recall", { query: "q", detail: "full" });
-    expect(json.receipt).toEqual(RECEIPT);
+    expect(json.receipt).toEqual({ ...RECEIPT, provider_usage: [] });
     expect(json.memories[0].lsn).toBe(125);
   });
 

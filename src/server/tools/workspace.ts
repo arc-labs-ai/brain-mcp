@@ -133,8 +133,8 @@ export const workspaceTools: readonly ToolDefinition[] = [
       inputSchema: {
         space: z
           .string()
-          .uuid()
-          .describe("The addressed space's UUID: `space_id` from `whoami`."),
+          .min(1)
+          .describe("The addressed space: `space_id` from `whoami`."),
       },
     },
     async (backend, { space }) => {

@@ -254,7 +254,7 @@ describe("descriptions and defaults match the wire contract", () => {
       "at most one path per target",
     );
     expect(property("recall", "include_trace").description).toContain("~100 KB");
-    expect(property("encode_vector", "kind").maximum).toBe(1);
+    expect(property("encode_vector", "kind").enum).toEqual(["episodic", "semantic"]);
     expect(property("materialize_directives", "top_k").maximum).toBe(100);
     expect(property("materialize_directives", "top_k").description).toContain("1 to 100");
     expect(property("create_statement", "event_at_unix_nanos").description).toContain(
