@@ -31,10 +31,12 @@ import express, {
 } from "express";
 import { BrainBackend, type RequestScope } from "./backend/index.js";
 import { type Config, ConfigError, loadConfig } from "./config/index.js";
-import { buildServer } from "./server/index.js";
+import { SERVER_NAME, SERVER_VERSION, buildServer } from "./server/index.js";
 import { CallLog } from "./server/log.js";
 
 const JSONRPC_METHOD_NOT_ALLOWED = -32000;
+/** Names this server to Brain on every backend request. */
+const BACKEND_OPTIONS = { userAgent: `${SERVER_NAME}/${SERVER_VERSION}` };
 /** JSON-RPC "Invalid Request" — the body never became a valid envelope. */
 const JSONRPC_INVALID_REQUEST = -32600;
 
@@ -151,7 +153,7 @@ export function buildApp(cfg: Config): Express {
       unauthorized(res);
       return;
     }
-    const backend = new BrainBackend(cfg, credential, scopeFrom(req));
+    const backend = new BrainBackend(cfg, credential, scopeFrom(req), BACKEND_OPTIONS);
     const server = buildServer(backend, { readsLocalEnvironment: false, callLog });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -267,7 +269,7 @@ async function serveStdio(cfg: Config): Promise<void> {
     throw new Error("unreachable: stdio config without a credential");
   }
   const scope: RequestScope = { space: cfg.space, subject: cfg.subject };
-  const server = buildServer(new BrainBackend(cfg, cfg.apiKey, scope), {
+  const server = buildServer(new BrainBackend(cfg, cfg.apiKey, scope, BACKEND_OPTIONS), {
     readsLocalEnvironment: true,
     callLog: new CallLog(cfg.logLevel),
   });

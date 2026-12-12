@@ -33,6 +33,9 @@ export interface CapabilitiesDto {
   vector_dim: number;
 }
 
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type ClaimStateWire = number;
+
 /** Answers POST /v1/entities. */
 export interface CreateEntityResponseDto {
   entity_id: string;
@@ -69,6 +72,12 @@ export interface EdgeEventDto {
   origin: number;
 }
 
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type EdgeKindWire = number;
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type EmptyReasonWire = number;
+
 /**
  * Answers:
  *
@@ -82,7 +91,18 @@ export interface EncodeResponseDto {
   kind: number;
   created_at_unix_nanos: number;
   auto_edges_added: number;
+  lsn: number;
+  space_id: string;
+  session_id: number;
+  edges_out_count: number;
+  embedding_model_fp: string;
+  pending_stages: StageKind[];
+  has_active_schema: boolean;
+  trace?: EncodeTrace;
 }
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type EncodeTrace = unknown;
 
 /**
  * Answers:
@@ -102,6 +122,7 @@ export interface EntityDetailDto {
   updated_at_unix_nanos: number | null;
   merged_into: string | null;
   resolved_from: string[];
+  duplicate_candidates: string[];
 }
 
 export interface EntityTypeDto {
@@ -226,6 +247,22 @@ export interface InferenceStepDto {
   inference_kind: string;
 }
 
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type KnownSpaceCounts =
+  | {
+      state: "exact";
+      value: { memories: number; entities: number; relations: number; sessions: number };
+    }
+  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type KnownStoreClassBytes =
+  | {
+      state: "exact";
+      value: { records: number; vectors: number; lexical: number; graph: number };
+    }
+  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+
 /** Answers POST /v1/links. */
 export interface LinkResponseDto {
   source: string;
@@ -273,6 +310,7 @@ export interface ListSchemasResponseDto {
 /** Answers GET /v1/sessions. */
 export interface ListSessionsResponseDto {
   space_id: string;
+  brain_space_id: string;
   sessions: SessionSummaryDto[];
 }
 
@@ -289,12 +327,7 @@ export interface ListStatementsResponseDto {
   next_cursor?: string;
 }
 
-/**
- * Answers:
- *
- *   POST /v1/llm-credential/test
- *   POST /v1/llm-credential/verify
- */
+/** Answers POST /v1/llm-credential/verify. */
 export interface LlmCredentialCheckDto {
   status: string;
   valid?: boolean;
@@ -302,12 +335,7 @@ export interface LlmCredentialCheckDto {
   provider: string;
 }
 
-/**
- * Answers:
- *
- *   GET /v1/llm-credential
- *   PUT /v1/llm-credential
- */
+/** Answers GET /v1/llm-credential. */
 export interface LlmCredentialDto {
   provider: string;
   model: string;
@@ -337,11 +365,26 @@ export interface MemoryHit {
   memory_id: string;
   text: string;
   similarity_score: number;
+  fused_score: number;
+  rerank_score: number | null;
   confidence: number;
   salience: number;
   kind: number;
   created_at_unix_nanos: number;
   graph?: RecallGraphDto;
+  space_id: string;
+  session_id: number;
+  last_accessed_at_unix_nanos: number;
+  edges: RecallEdgeDto[] | null;
+  contributing_retrievers: RetrieverNameWire[];
+  salience_initial: number;
+  access_count: number;
+  lsn: number;
+  flags: number;
+  consolidated_at_unix_nanos: number | null;
+  occurred_at_unix_nanos: number | null;
+  edges_out_count: number;
+  edges_in_count: number;
 }
 
 /** Answers GET /v1/memories/{id}/inspect. */
@@ -367,11 +410,16 @@ export interface MemoryListItemDto {
   statement_count: number;
   entity_count: number;
   relation_count: number;
+  space_id: string;
+  session_id: number;
+  source_request_id: string;
 }
 
 /** Answers GET /v1/memories. */
 export interface MemoryListPageDto {
   items: MemoryListItemDto[];
+  cumulative_count: number;
+  is_final: boolean;
   next_cursor?: string;
 }
 
@@ -407,6 +455,15 @@ export interface PlanStepDto {
   estimated_distance_to_goal: number;
 }
 
+/** Answers PUT /v1/llm-credential. */
+export interface PutLlmCredentialDto {
+  provider: string;
+  model: string;
+  base_url: string;
+  fingerprint: string;
+  created_at: number;
+}
+
 /** Answers POST /v1/query/explain. */
 export interface QueryExplainResponseDto {
   plan_text: string;
@@ -424,6 +481,29 @@ export interface ReasonResponseDto {
   inferences: InferenceStepDto[];
   status: string | null;
   trace?: string;
+}
+
+export interface RecallCellDto {
+  subject: string;
+  predicate: string;
+}
+
+export interface RecallClaimDto {
+  statement_id: string;
+  object_label: string;
+  object_entity_id?: string;
+  state: ClaimStateWire;
+  tier: number;
+  confidence: number;
+  valid_from_unix_nanos: number;
+  valid_to_unix_nanos: number;
+  evidence: string[];
+}
+
+export interface RecallEdgeDto {
+  target: string;
+  kind: EdgeKindWire;
+  weight: number;
 }
 
 export interface RecallEntityDto {
@@ -449,7 +529,16 @@ export interface RecallResponseDto {
   shape: string;
   evidence_complete: boolean;
   memories: MemoryHit[];
-  trace?: string;
+  shape_disposition: ShapeDispositionWire;
+  empty_reason?: EmptyReasonWire;
+  emptied_by_state?: ClaimStateWire;
+  cell?: RecallCellDto;
+  claims: RecallClaimDto[];
+  claims_next_cursor: number[];
+  is_final: boolean;
+  cumulative_count: number;
+  estimated_remaining?: number;
+  trace?: RecallTrace;
 }
 
 export interface RecallStatementDto {
@@ -461,6 +550,9 @@ export interface RecallStatementDto {
   confidence: number;
   event_at_unix_nanos?: number;
 }
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type RecallTrace = unknown;
 
 /** Answers GET /v1/relations/{id}. */
 export interface RelationDetailDto {
@@ -481,8 +573,6 @@ export interface RelationDetailDto {
   extracted_at_unix_nanos: number;
   tombstoned_at_unix_nanos: number;
   tombstoned: boolean;
-  from_name?: string;
-  to_name?: string;
 }
 
 /** Answers POST /v1/entities/resolve. */
@@ -499,6 +589,9 @@ export interface RetractStatementResponseDto {
   retracted_at_unix_nanos: number;
   will_zero_at_unix_nanos: number;
 }
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type RetrieverNameWire = number;
 
 /** Answers DELETE /v1/schema/{kind}/{name}. */
 export interface SchemaDropResponseDto {
@@ -562,6 +655,7 @@ export interface SchemaVersionDto {
 /** Answers DELETE /v1/sessions/{id}. */
 export interface SessionErasedDto {
   space_id: string;
+  brain_space_id: string;
   session_id: number;
   existed: boolean;
   memories_forgotten: number;
@@ -570,6 +664,7 @@ export interface SessionErasedDto {
 /** Answers POST /v1/sessions. */
 export interface SessionProvisionDto {
   space_id: string;
+  brain_space_id: string;
   session_id: number;
   created: boolean;
   created_at_unix_nanos: number;
@@ -584,6 +679,9 @@ export interface SessionSummaryDto {
   title: string | null;
   memory_count: number;
 }
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type ShapeDispositionWire = number;
 
 /** Answers DELETE /v1/spaces. */
 export interface SpaceErasedDto {
@@ -602,6 +700,13 @@ export interface SpaceProvisionDto {
   session_count: number;
 }
 
+/** Answers GET /v1/spaces/{space}/state. */
+export interface SpaceStateDto {
+  counts: KnownSpaceCounts;
+  stored_bytes: KnownStoreClassBytes;
+  stats_epoch: number;
+}
+
 export interface SpaceSummaryDto {
   space: string;
   created_at_unix_nanos: number;
@@ -613,7 +718,6 @@ export interface SpaceSummaryDto {
 export interface StageArtifactDto {
   vector: number[];
   record: StageRecordDto | null;
-  hype_questions: string[];
   keyword_fields: StageKeywordFieldDto[];
   graph: StageGraphDto | null;
 }
@@ -626,12 +730,6 @@ export type StageEventDto =
       entity_count: number;
       statement_count: number;
       relation_count: number;
-      error_message: string;
-    }
-  | {
-      type: "hype";
-      questions_written: number;
-      cost_micro_usd: number;
       error_message: string;
     };
 
@@ -660,6 +758,9 @@ export interface StageKeywordFieldDto {
   field: string;
   terms: string[];
 }
+
+/** Borrowed from brain-db-sdk's wire module; not defined by the contract. */
+export type StageKind = number;
 
 export interface StageRecordDto {
   memory_id: string;
@@ -694,8 +795,6 @@ export interface StatementDetailDto {
   schema_version: number;
   tombstoned_at_unix_nanos: number;
   tombstone_reason: number;
-  subject_name?: string;
-  object_name?: string;
 }
 
 /** Answers GET /v1/statements/{id}/history. */
@@ -801,6 +900,8 @@ export interface UnmergeEntityResponseDto {
 export interface WhoamiDto {
   namespace: string;
   space_id: string;
+  space: string | null;
+  brain_space_id: string;
   permissions: PermissionsDto;
 }
 
@@ -836,6 +937,7 @@ export interface BrainRouteResponses {
   "GET /v1/schemas": ListSchemasResponseDto;
   "GET /v1/sessions": ListSessionsResponseDto;
   "GET /v1/spaces": ListSpacesResponseDto;
+  "GET /v1/spaces/{space}/state": SpaceStateDto;
   "GET /v1/statements": ListStatementsResponseDto;
   "GET /v1/statements/{id}": StatementDetailDto;
   "GET /v1/statements/{id}/history": StatementHistoryResponseDto;
@@ -848,7 +950,6 @@ export interface BrainRouteResponses {
   "POST /v1/entities/{id}/unmerge": UnmergeEntityResponseDto;
   "POST /v1/entities/resolve": ResolveEntityResponseDto;
   "POST /v1/links": LinkResponseDto;
-  "POST /v1/llm-credential/test": LlmCredentialCheckDto;
   "POST /v1/llm-credential/verify": LlmCredentialCheckDto;
   "POST /v1/memories": EncodeResponseDto;
   "POST /v1/memories/vector": EncodeResponseDto;
@@ -868,7 +969,7 @@ export interface BrainRouteResponses {
   "POST /v1/statements/{id}/retract": RetractStatementResponseDto;
   "POST /v1/statements/{id}/supersede": SupersedeStatementResponseDto;
   "PUT /v1/entities/{id}": EntityDetailDto;
-  "PUT /v1/llm-credential": LlmCredentialDto;
+  "PUT /v1/llm-credential": PutLlmCredentialDto;
   "PUT /v1/schema": SchemaReplaceDto;
 }
 

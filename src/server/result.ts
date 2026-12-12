@@ -7,15 +7,22 @@
  * described the same way no matter which tool hit it.
  */
 
+import { BrainHttpError } from "@brain-db/sdk/http";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { BackendError } from "../backend/index.js";
+import { toJson } from "../backend/wire.js";
 
 /**
  * Response envelope fields that describe the request rather than the answer:
  * the per-stage timing receipt and the streaming bookkeeping. An agent acts on
  * none of them; `detail: "full"` keeps them.
  */
-const ENVELOPE = new Set(["receipt", "is_final", "cumulative_count"]);
+const ENVELOPE = new Set([
+  "receipt",
+  "server_request_id",
+  "trace_id",
+  "is_final",
+  "cumulative_count",
+]);
 
 /**
  * How a tool call ended, as the call log records it: `ok`, or the problem
@@ -48,25 +55,13 @@ export function ok(value: unknown): CallToolResult {
 
 /** Render a successful tool result as compact JSON, exactly as the backend sent it. */
 export function okFull(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+  return { content: [{ type: "text", text: toJson(value) }] };
 }
 
 /**
- * A failure body, from either of the two backends brain-mcp supports.
- *
- * They do NOT share a shape, despite both serving `/v1/*`:
- *
- *   brain-edge  {"error": {"code": "...", "message": "..."}}
- *   gateway     RFC 7807 — {"type","title","status","code","detail","trace_id"}
- *
- * and they barely share a vocabulary: twelve codes against eighteen, with
- * three in common. Reading only the edge's shape left every gateway failure
- * rendered as raw JSON with an unrecognised code — on the deployment the
- * README calls the intended one.
- *
- * Parsed rather than string-matched: a substring search finds a code inside
- * an unrelated message too, and would read `"could not resolve
- * llm_credential.missing"` as the condition itself.
+ * A refusal as the SDK reports it: the problem document's registry `code`, its
+ * message, the request id to quote to an operator, and the server's
+ * `Retry-After` in whole seconds.
  */
 interface Problem {
   code: string;
@@ -77,36 +72,25 @@ interface Problem {
   retryAfter?: number;
 }
 
-function str(v: unknown): string | undefined {
-  return typeof v === "string" && v.length > 0 ? v : undefined;
-}
-
-function readProblem(node: unknown): Problem | undefined {
-  if (typeof node !== "object" || node === null) return undefined;
-  const o = node as Record<string, unknown>;
-  const code = str(o.code);
-  if (code === undefined) return undefined;
-  // `message` is the edge's field; `detail` then `title` are RFC 7807's.
-  const message = str(o.message) ?? str(o.detail) ?? str(o.title) ?? "";
-  const retry = o.retry_after;
+/** The problem an HTTP refusal carried; undefined when the body named no code. */
+function problemOf(err: BrainHttpError): Problem | undefined {
+  if (err.code === "http_error") return undefined;
   return {
-    code,
-    message,
-    traceId: str(o.trace_id) ?? str(o.request_id),
-    retryAfter: typeof retry === "number" && Number.isFinite(retry) ? retry : undefined,
+    code: err.code,
+    message: err.message,
+    traceId: err.traceId,
+    retryAfter:
+      err.retryAfterMs === undefined ? undefined : Math.ceil(err.retryAfterMs / 1000),
   };
 }
 
-function parseProblem(body: string): Problem | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null) return undefined;
-  // Wrapped (edge) first, then flat (gateway, and anything proxying in front).
-  return readProblem((parsed as { error?: unknown }).error) ?? readProblem(parsed);
+/** A failure that never reached Brain, as the HTTP status a proxy would give it. */
+function transportStatus(err: BrainHttpError): number {
+  const cause = err.cause;
+  const timedOut =
+    cause instanceof Error &&
+    (cause.name === "AbortError" || cause.name === "TimeoutError");
+  return timedOut ? 504 : 502;
 }
 
 /**
@@ -480,7 +464,7 @@ function fromStatus(status: number): { retry: Retry; fix: string } {
  * quoted back to a user.
  */
 export function fail(err: unknown): CallToolResult {
-  if (!(err instanceof BackendError)) {
+  if (!(err instanceof BrainHttpError)) {
     const message = err instanceof Error ? err.message : String(err);
     return recorded(
       {
@@ -490,24 +474,40 @@ export function fail(err: unknown): CallToolResult {
       { status: "error" },
     );
   }
+  if (err.status === 0 && err.code !== "transport") {
+    // Refused before sending: the call as made can never succeed.
+    return recorded(
+      {
+        content: [
+          {
+            type: "text",
+            text: `error: ${err.message}\ncode: ${err.code}\nretry: ${RETRY_TEXT.never}\nfix: correct the request rather than retrying it.`,
+          },
+        ],
+        isError: true,
+      },
+      { status: err.code },
+    );
+  }
 
-  const problem = parseProblem(err.body);
-  const retryAfter = problem?.retryAfter ?? err.retryAfterSecs;
-  if (err.status === 429) return rateLimited(problem, retryAfter);
+  const status = err.status === 0 ? transportStatus(err) : err.status;
+  const problem = err.status === 0 ? undefined : problemOf(err);
+  const retryAfter = problem?.retryAfter;
+  if (status === 429) return rateLimited(problem, retryAfter);
   const known = problem === undefined ? undefined : PROBLEMS[problem.code];
-  const { retry, fix } =
-    fromMessage(err.status, problem) ?? known ?? fromStatus(err.status);
+  const { retry, fix } = fromMessage(status, problem) ?? known ?? fromStatus(status);
 
   // An unrecognised code is still worth naming: it tells whoever reads the
   // transcript that the edge grew a code this server has not been taught.
   const codeLine =
     problem === undefined
-      ? `code: (none) http ${err.status}`
+      ? `code: (none) http ${status}`
       : known === undefined
-        ? `code: ${problem.code} (unrecognised) http ${err.status}`
-        : `code: ${problem.code} http ${err.status}`;
+        ? `code: ${problem.code} (unrecognised) http ${status}`
+        : `code: ${problem.code} http ${status}`;
 
-  const detail = problem?.message || err.body.slice(0, 500) || "(no detail)";
+  // Bounded, so a huge body cannot flood the agent's context.
+  const detail = (problem?.message || err.message).slice(0, 500) || "(no detail)";
 
   // The server's own backoff hint beats our generic wording: an agent that
   // retries a 429 immediately just earns another one.
@@ -526,7 +526,7 @@ export function fail(err: unknown): CallToolResult {
 
   return recorded(
     { content: [{ type: "text", text: lines.join("\n") }], isError: true },
-    { status: problem?.code ?? "(none)", http: err.status },
+    { status: problem?.code ?? "(none)", http: status },
   );
 }
 

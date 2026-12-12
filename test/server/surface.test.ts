@@ -96,6 +96,7 @@ describe("brain-mcp server", () => {
         "list_sessions",
         "list_spaces",
         "list_statements",
+        "space_state",
         "llm_credential_status",
         "materialize_directives",
         "merge_entities",
@@ -112,7 +113,6 @@ describe("brain-mcp server", () => {
         "subscribe_events",
         "supersede_relation",
         "supersede_statement",
-        "test_llm_credential",
         "trace_query",
         "traverse_entity",
         "unlink",
@@ -199,11 +199,7 @@ describe("brain-mcp server", () => {
 
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
-    for (const gated of [
-      "put_llm_credential",
-      "test_llm_credential",
-      "delete_llm_credential",
-    ]) {
+    for (const gated of ["put_llm_credential", "delete_llm_credential"]) {
       expect(names.has(gated), `${gated} must be stdio-only`).toBe(false);
     }
     // The gate is on the key tools, not on the surface as a whole.

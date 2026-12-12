@@ -1,7 +1,7 @@
 {
   "name": "@brain-db/mcp",
   "version": "0.4.3",
-  "description": "MCP server for the Brain memory database: memory, reasoning, typed entities, graph, schema and identity as 58 MCP tools, over stdio or Streamable HTTP. To set a machine up, use @brain-db/cli — this is the server it configures.",
+  "description": "MCP server for the Brain memory database: memory, reasoning, typed entities, graph, schema and identity as 58 MCP tools, over stdio or Streamable HTTP. To set a machine up, use @brain-db/cli \u2014 this is the server it configures.",
   "license": "Apache-2.0",
   "author": "Niraj Georgian",
   "type": "module",
@@ -56,6 +56,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@brain-db/sdk": "^0.4.6",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^4.21.2",
     "zod": "^4.6.7"

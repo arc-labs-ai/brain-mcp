@@ -32,7 +32,15 @@ const logged: string[] = [];
 let server: Server;
 let baseUrl: string;
 
-const RECEIPT = { op: 33, stages_us: { embed: 220, retrieve: 637 }, total_us: 1328 };
+/** A receipt as brain-edge attaches it to every answer. */
+const RECEIPT = {
+  op: 33,
+  server_request_id: "5eed000100030000000000000000002a",
+  replayed: false,
+  stages_us: { embed: 220, retrieve: 637 },
+  total_us: 1328,
+  outcome: { kind: "ok" },
+};
 
 /** A hit as the gateway sends it: the content plus scoring and log internals. */
 function gatewayHit(score: number) {

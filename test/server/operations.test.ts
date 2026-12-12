@@ -161,6 +161,7 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
   ["list_sessions", {}],
   ["delete_session", { session_id: 7 }],
   ["list_spaces", {}],
+  ["space_state", { space: "01a26943-6082-7f03-a038-8c6799bae39b" }],
   ["delete_space", { confirm_space_id: "space-under-test" }],
   ["verify_llm_credential", {}],
   ["create_space", {}],
@@ -177,7 +178,6 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
   ["delete_llm_credential", {}],
   // The key tools read KEY_ENV out of the process; see the note on it.
   ["put_llm_credential", { provider: "openai", model: "m", api_key_env: KEY_ENV }],
-  ["test_llm_credential", { provider: "openai", model: "m", api_key_env: KEY_ENV }],
 ];
 
 describe("brain-mcp every operation", () => {

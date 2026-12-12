@@ -48,6 +48,63 @@ const RENAME_ALL = new Map([
   ["UPPERCASE", (s) => s.toUpperCase()],
 ]);
 
+/** A repr enum's JSON form: its integer discriminant. */
+const DISCRIMINANT = "number";
+
+const KNOWN_UNKNOWN_REASON = '"rebuilding" | "unavailable"';
+
+/**
+ * Types brain-edge's DTOs borrow from brain-db-sdk's wire module
+ * (`brain_db_sdk::wire::types`). The contract names them on fields but defines
+ * none of them, so their JSON form is stated here, keyed by the shape string
+ * the contract carries. A borrowed name missing from this table still stops
+ * the refresh.
+ *
+ * The traces are `unknown`: this server passes them through and reads no field
+ * of them.
+ */
+const BORROWED = new Map([
+  ["ClaimStateWire", { name: "ClaimStateWire", ts: DISCRIMINANT }],
+  ["EdgeKindWire", { name: "EdgeKindWire", ts: DISCRIMINANT }],
+  ["EmptyReasonWire", { name: "EmptyReasonWire", ts: DISCRIMINANT }],
+  ["MemoryKindWire", { name: "MemoryKindWire", ts: DISCRIMINANT }],
+  ["MemoryListSortWire", { name: "MemoryListSortWire", ts: DISCRIMINANT }],
+  ["MemoryListTimeAxisWire", { name: "MemoryListTimeAxisWire", ts: DISCRIMINANT }],
+  ["RetrieverNameWire", { name: "RetrieverNameWire", ts: DISCRIMINANT }],
+  ["ShapeDispositionWire", { name: "ShapeDispositionWire", ts: DISCRIMINANT }],
+  ["StageKind", { name: "StageKind", ts: DISCRIMINANT }],
+  ["WaitMode", { name: "WaitMode", ts: DISCRIMINANT }],
+  ["WantWire", { name: "WantWire", ts: DISCRIMINANT }],
+  ["EncodeTrace", { name: "EncodeTrace", ts: "unknown" }],
+  ["Box<RecallTrace>", { name: "RecallTrace", ts: "unknown" }],
+  [
+    "Known<SpaceCounts>",
+    {
+      name: "KnownSpaceCounts",
+      ts: `\n  | {\n      state: "exact";\n      value: { memories: number; entities: number; relations: number; sessions: number };\n    }\n  | { state: "unknown"; reason: ${KNOWN_UNKNOWN_REASON} }`,
+    },
+  ],
+  [
+    "Known<StoreClassBytes>",
+    {
+      name: "KnownStoreClassBytes",
+      ts: `\n  | {\n      state: "exact";\n      value: { records: number; vectors: number; lexical: number; graph: number };\n    }\n  | { state: "unknown"; reason: ${KNOWN_UNKNOWN_REASON} }`,
+    },
+  ],
+]);
+
+/** Whether a contract `unparsed` entry is a field typed with a borrowed type. */
+export function isBorrowedReference(item) {
+  const match =
+    /^\w+\.\w+ references `(.+)`, which has no definition in this manifest$/.exec(item);
+  return match !== null && BORROWED.has(match[1]);
+}
+
+/** The borrowed entry an emitted alias name stands for. */
+const BORROWED_BY_NAME = new Map(
+  [...BORROWED.values()].map((entry) => [entry.name, entry]),
+);
+
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /** Biome's configured line width; the generator wraps the same way it would,
@@ -95,6 +152,11 @@ export function responseClosure(contract) {
   }
   while (pending.length > 0) {
     const name = pending.pop();
+    const borrowed = BORROWED.get(name);
+    if (borrowed !== undefined) {
+      reached.add(borrowed.name);
+      continue;
+    }
     if (reached.has(name)) continue;
     reached.add(name);
     const fields = fieldsOf(contract, name);
@@ -129,6 +191,8 @@ function tsType(contract, shape, where) {
   if (contract.dtos[shape] !== undefined || contract.enums[shape] !== undefined) {
     return shape;
   }
+  const borrowed = BORROWED.get(shape);
+  if (borrowed !== undefined) return borrowed.name;
   throw new UnmappableContractError(
     `${where}: no TypeScript mapping for the shape \`${shape}\`. Teach scripts/contract-types.mjs what it means rather than letting it through.`,
   );
@@ -332,6 +396,18 @@ export function generateResponseTypes(contract) {
         routes.length === 1
           ? [`Answers ${routes[0]}.`]
           : ["Answers:", "", ...routes.map((route) => `  ${route}`)];
+    }
+    const borrowed = BORROWED_BY_NAME.get(name);
+    if (borrowed !== undefined) {
+      blocks.push(
+        [
+          ...docComment([
+            "Borrowed from brain-db-sdk's wire module; not defined by the contract.",
+          ]),
+          `export type ${name} =${borrowed.ts.startsWith("\n") ? "" : " "}${borrowed.ts};`,
+        ].join("\n"),
+      );
+      continue;
     }
     blocks.push(
       contract.dtos[name] !== undefined

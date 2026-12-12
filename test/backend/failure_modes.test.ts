@@ -4,14 +4,27 @@
  *
  * These are the cases that produce confusing agent behaviour if handled
  * loosely: a hang that never resolves, a body that is not JSON, a 204 with no
- * body at all. Each should become a `BackendError` the tool layer can render,
- * never an unhandled throw and never a silent `undefined`.
+ * body at all. Each should become a `BrainHttpError` the tool layer renders
+ * with the status a proxy would give it, never an unhandled throw and never a
+ * silent `undefined`.
  */
 
 import { type Server, createServer } from "node:http";
+import { BrainHttpError } from "@brain-db/sdk/http";
 import { afterEach, describe, expect, it } from "vitest";
-import { BackendError, BrainBackend } from "../../src/backend/index.js";
+import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
+import { fail } from "../../src/server/result.js";
+
+/** The text the tool layer renders for a failed call. */
+async function failureText(call: Promise<unknown>): Promise<string> {
+  const err = await call.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(BrainHttpError);
+  return (fail(err).content[0] as { text: string }).text;
+}
 
 let server: Server | undefined;
 
@@ -48,10 +61,7 @@ describe("brain-mcp backend failure modes", () => {
       /* deliberately never responds */
     }, 300);
 
-    await expect(backend.recall("anything")).rejects.toMatchObject({
-      name: "BackendError",
-      status: 504,
-    });
+    expect(await failureText(backend.recall("anything"))).toContain("http 504");
   });
 
   it("an unreachable backend becomes a 502, not a raw fetch error", async () => {
@@ -60,10 +70,7 @@ describe("brain-mcp backend failure modes", () => {
 
       requestTimeoutMs: 2000,
     } as Config;
-    await expect(new BrainBackend(cfg, "k").whoami()).rejects.toMatchObject({
-      name: "BackendError",
-      status: 502,
-    });
+    expect(await failureText(new BrainBackend(cfg, "k").whoami())).toContain("http 502");
   });
 
   it("a 2xx with a non-JSON body surfaces rather than corrupting the result", async () => {
@@ -105,15 +112,14 @@ describe("brain-mcp backend failure modes", () => {
     await expect(broken.whoami()).rejects.toMatchObject({ status: 500 });
   });
 
-  it("a BackendError carries the status and a truncated body", async () => {
+  it("a refusal renders its status and a bounded detail", async () => {
     const backend = await withBackend((_req, res) => {
       res.statusCode = 422;
       res.end(JSON.stringify({ code: "validation.failed", detail: "x".repeat(2000) }));
     });
-    await expect(backend.remember("text")).rejects.toSatisfy((e: unknown) => {
-      if (!(e instanceof BackendError)) return false;
-      // Bounded, so a huge body cannot flood the agent's context.
-      return e.status === 422 && e.message.length < 700;
-    });
+    const text = await failureText(backend.remember("text"));
+    expect(text).toContain("http 422");
+    // Bounded, so a huge body cannot flood the agent's context.
+    expect(text.length).toBeLessThan(1500);
   });
 });

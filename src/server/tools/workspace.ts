@@ -119,6 +119,34 @@ export const workspaceTools: readonly ToolDefinition[] = [
   ),
 
   defineTool(
+    "space_state",
+    {
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      title: "Space state",
+      description:
+        "Counts (memories, entities, relations, sessions) and stored bytes for " +
+        "the space this call addresses. A figure reads `unknown` while it rebuilds.",
+      inputSchema: {
+        space: z
+          .string()
+          .uuid()
+          .describe("The addressed space's UUID: `space_id` from `whoami`."),
+      },
+    },
+    async (backend, { space }) => {
+      try {
+        return ok(await backend.spaceState(space));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  ),
+
+  defineTool(
     "create_space",
     {
       annotations: {
@@ -234,8 +262,8 @@ export const workspaceTools: readonly ToolDefinition[] = [
             {
               from_lsn,
               include_history,
-              sessions: sessions?.join(","),
-              memories: memories?.join(","),
+              sessions,
+              memories,
             },
             max_events ?? 50,
             wait_ms ?? 5000,

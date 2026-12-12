@@ -1,5 +1,7 @@
 /**
- * Thin HTTP client for the Brain REST surface (`/v1/*`).
+ * The tool layer's view of Brain: each method maps one tool's arguments onto a
+ * `@brain-db/sdk` HTTP call and returns the answer under the wire's field
+ * names.
  *
  * One instance per CALLER, not per process: the instance closes over the
  * credential the caller presented and the scope the caller named, and every
@@ -12,44 +14,28 @@
  *   and any other value is refused by the gateway.
  * - `x-brain-subject` names the end user a write is filed under. A tool that
  *   takes its own `subject` sends that instead for its one call.
+ *
+ * Requests are not retried here. A tool call reports a refusal with the wait
+ * the server asked for, and the agent decides whether to repeat it.
  */
 
+import {
+  BrainHttpClient,
+  type EdgeKind,
+  NO_HTTP_RETRY,
+  type StatementObject,
+  type StatementValue,
+} from "@brain-db/sdk/http";
 import type { Config } from "../config/index.js";
 import type {
   MemoryInspectDto,
   RouteResponse,
   StageArtifactDto,
   StatementObjectDto,
+  StatementValueDto,
   SubscriptionEventDto,
 } from "./contract-types.js";
-
-/** A backend call that returned a non-2xx status. Carries the status + body so
- *  the tool layer can surface an actionable message to the agent. */
-export class BackendError extends Error {
-  constructor(
-    readonly status: number,
-    readonly body: string,
-    /** Seconds the backend's `Retry-After` header asked the caller to wait. */
-    readonly retryAfterSecs?: number,
-  ) {
-    super(`brain backend returned ${status}: ${body.slice(0, 500)}`);
-    this.name = "BackendError";
-  }
-}
-
-/**
- * The wait a response's `Retry-After` header names, in whole seconds: either
- * form RFC 9110 allows (delta-seconds or an HTTP-date). Absent or unreadable
- * gives undefined.
- */
-function retryAfterSecs(res: Response): number | undefined {
-  const value = res.headers.get("retry-after")?.trim();
-  if (value === undefined || value === "") return undefined;
-  if (/^\d+$/.test(value)) return Number(value);
-  const at = Date.parse(value);
-  if (Number.isNaN(at)) return undefined;
-  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
-}
+import { toWire } from "./wire.js";
 
 /**
  * What `inspect_memory` reports in place of the raw embedding.
@@ -83,11 +69,9 @@ export interface InspectedMemory extends Omit<MemoryInspectDto, "artifact"> {
  * One frame drained from the change feed.
  *
  * `GET /v1/subscribe` is the one route whose response type describes an EVENT
- * rather than a body, so a drain reports a list of them. A frame whose payload
- * is not JSON is reported verbatim instead of discarded — a feed this client
- * cannot read is something the caller needs told, not something to hide.
+ * rather than a body, so a drain reports a list of them.
  */
-export type DrainedEvent = SubscriptionEventDto | { raw: string };
+export type DrainedEvent = SubscriptionEventDto;
 
 /**
  * The body `POST /v1/statements` and `.../supersede` both take — the supersede
@@ -141,33 +125,6 @@ export interface RelationBody {
   evidence?: string[];
   /** Opaque property blob, lowercase hex. A supersede REPLACES it. */
   properties?: string;
-}
-
-/**
- * Append defined params as a query string. Undefined entries are dropped, so a
- * caller can pass optionals through without building the string itself — and
- * values are encoded, so an id or cursor containing `&` or `=` cannot alter
- * the query it is placed in.
- */
-function withQuery(path: string, params: object): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null) qs.set(k, String(v));
-  }
-  const s = qs.toString();
-  return s ? `${path}?${s}` : path;
-}
-
-/**
- * Drop undefined entries from a request body.
- *
- * An omitted option must be ABSENT, not `null`. Every optional field on the
- * edge is `#[serde(default)]` over an `Option`, so an absent key takes the
- * documented default while an explicit `null` is a type error on the fields
- * that are not themselves nullable.
- */
-function compact(body: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
 }
 
 /**
@@ -372,11 +329,12 @@ export interface QueryOptions {
   limit?: number;
   /** Retriever lanes to run; omitted runs the planner's choice. */
   retrievers?: string[];
+  /** All four or none: the edge reads no partial fusion config. */
   fusion?: {
-    k?: number;
-    semantic_weight?: number;
-    lexical_weight?: number;
-    graph_weight?: number;
+    k: number;
+    semantic_weight: number;
+    lexical_weight: number;
+    graph_weight: number;
   };
 }
 
@@ -399,7 +357,110 @@ export interface RequestScope {
   subject?: string;
 }
 
+/** A tool's integer argument as the SDK's 64-bit integer, or undefined. */
+function big(value: number | undefined): bigint | undefined {
+  return value === undefined ? undefined : BigInt(value);
+}
+
+/**
+ * The SDK's answer under the wire's field names, typed as the route DTO the
+ * calling method declares. Both sides are checked against the same contract:
+ * the SDK by brain-sdk's contract gate, the DTOs by this package's generator.
+ */
+function wire<T>(value: unknown): T {
+  // An empty 2xx body (a 204) is an answer with no fields, not a missing one.
+  return (value === undefined ? {} : toWire(value)) as T;
+}
+
+/** A statement object from the tool layer's wire spelling to the SDK's. */
+function statementObject(object: StatementObjectDto): StatementObject {
+  if (object.kind !== "value") return object;
+  return { kind: "value", value: statementValue(object.value) };
+}
+
+function statementValue(value: StatementValueDto): StatementValue {
+  switch (value.type) {
+    case "integer":
+    case "unix_nanos":
+      return { type: value.type, value: BigInt(value.value) };
+    default:
+      return value;
+  }
+}
+
+function statementInput(body: StatementBody) {
+  return {
+    kind: body.kind,
+    subject: body.subject,
+    predicate: body.predicate,
+    object: statementObject(body.object),
+    confidence: body.confidence,
+    eventAtUnixNanos: big(body.event_at_unix_nanos),
+    validFromUnixNanos: big(body.valid_from_unix_nanos),
+    validToUnixNanos: big(body.valid_to_unix_nanos),
+    extractorId: body.extractor_id,
+    schemaVersion: body.schema_version,
+    sessionId: big(body.session_id),
+    evidence: body.evidence,
+  };
+}
+
+function relationInput(body: RelationBody) {
+  return {
+    relationType: body.relation_type,
+    fromEntity: body.from_entity,
+    toEntity: body.to_entity,
+    confidence: body.confidence,
+    validFromUnixNanos: big(body.valid_from_unix_nanos),
+    validToUnixNanos: big(body.valid_to_unix_nanos),
+    extractorId: body.extractor_id,
+    sessionId: big(body.session_id),
+    evidence: body.evidence,
+    properties: body.properties,
+  };
+}
+
+function queryInput(text: string, opts: QueryOptions) {
+  return {
+    text,
+    entityAnchor: opts.entity_anchor,
+    kinds: opts.kinds,
+    predicates: opts.predicates,
+    sessions: opts.sessions?.map((id) => BigInt(id)),
+    timeRange:
+      opts.time_range === undefined
+        ? undefined
+        : {
+            fromUnixMs: opts.time_range.from_unix_ms,
+            toUnixMs: opts.time_range.to_unix_ms,
+          },
+    asOfRecordTimeUnixNanos: big(opts.as_of_record_time_unix_nanos),
+    confidenceMin: opts.confidence_min,
+    includeTombstoned: opts.include_tombstoned,
+    includeSuperseded: opts.include_superseded,
+    limit: opts.limit,
+    retrievers: opts.retrievers,
+    fusion:
+      opts.fusion === undefined
+        ? undefined
+        : {
+            k: opts.fusion.k,
+            semanticWeight: opts.fusion.semantic_weight,
+            lexicalWeight: opts.fusion.lexical_weight,
+            graphWeight: opts.fusion.graph_weight,
+          },
+  };
+}
+
+/** Per-process settings a backend is built with, beyond the caller's own. */
+export interface BackendOptions {
+  /** Sent as `User-Agent` on every request, naming this server and version. */
+  userAgent?: string;
+}
+
 export class BrainBackend {
+  private client: BrainHttpClient | undefined;
+
   /**
    * @param cfg   Process-wide settings: where the backend is, how long to wait.
    * @param credential The CALLER's bearer credential, forwarded verbatim as
@@ -407,27 +468,48 @@ export class BrainBackend {
    *   server-held fallback is ambient authority, and one misconfigured
    *   deployment would put every anonymous caller in that key's workspace.
    * @param scope The space and end user every request addresses.
+   * @param options Per-process settings shared by every caller.
    */
   constructor(
     private readonly cfg: Config,
     private readonly credential: string,
     private readonly scope: RequestScope = {},
+    private readonly options: BackendOptions = {},
   ) {}
+
+  /**
+   * The SDK client for this caller, built on first use so a malformed scope
+   * header or credential is refused by the tool call that needs it, through
+   * the same error path as any other refusal.
+   */
+  private sdk(subject?: string): BrainHttpClient {
+    if (this.client === undefined) {
+      this.client = new BrainHttpClient({
+        apiKey: this.credential,
+        baseUrl: this.cfg.backendUrl,
+        timeoutMs: this.cfg.requestTimeoutMs,
+        retry: NO_HTTP_RETRY,
+        ...(this.scope.space === undefined ? {} : { space: this.scope.space }),
+        ...(this.scope.subject === undefined ? {} : { subject: this.scope.subject }),
+        ...(this.options.userAgent === undefined
+          ? {}
+          : { userAgent: this.options.userAgent }),
+      });
+    }
+    return subject === undefined ? this.client : this.client.withSubject(subject);
+  }
 
   /** Ingest text as a memory in the caller's workspace. */
   async remember(
     content: string,
     opts: RememberOptions = {},
   ): Promise<RouteResponse<"POST /v1/memories">> {
-    return this.request(
-      "POST",
-      "/v1/memories",
-      compact({
+    return wire(
+      await this.sdk(opts.subject).encode({
         text: content,
-        session: opts.session,
-        occurred_at_unix_nanos: opts.occurred_at_unix_nanos,
+        session: big(opts.session),
+        occurredAtUnixNanos: big(opts.occurred_at_unix_nanos),
       }),
-      opts.subject,
     );
   }
 
@@ -436,16 +518,14 @@ export class BrainBackend {
     query: string,
     opts: RecallOptions = {},
   ): Promise<RouteResponse<"POST /v1/recall">> {
-    return this.request(
-      "POST",
-      "/v1/recall",
-      compact({
+    return wire(
+      await this.sdk().recall({
         query,
-        max_results: opts.max_results,
+        maxResults: opts.max_results,
         subject: opts.subject,
         scope: opts.scope,
-        include_trace: opts.include_trace,
-        include_graph: opts.include_graph,
+        includeTrace: opts.include_trace,
+        includeGraph: opts.include_graph,
       }),
     );
   }
@@ -455,10 +535,7 @@ export class BrainBackend {
     memoryId: string,
     hard: boolean,
   ): Promise<RouteResponse<"DELETE /v1/memories">> {
-    return this.request("DELETE", "/v1/memories", {
-      memory_id: memoryId,
-      hard,
-    });
+    return wire(await this.sdk().forget({ memoryId, hard }));
   }
 
   /**
@@ -470,7 +547,7 @@ export class BrainBackend {
    * would make the single most load-bearing check the one most able to lie.
    */
   async whoami(): Promise<RouteResponse<"GET /v1/whoami">> {
-    return this.request("GET", "/v1/whoami", undefined);
+    return wire(await this.sdk().whoami());
   }
 
   // ---------------------------------------------------------------------
@@ -481,10 +558,16 @@ export class BrainBackend {
   async listMemories(
     opts: ListMemoriesOptions = {},
   ): Promise<RouteResponse<"GET /v1/memories">> {
-    return this.request("GET", withQuery("/v1/memories", opts), undefined);
+    return wire(
+      await this.sdk().memoryList({
+        limit: opts.limit,
+        cursor: opts.cursor,
+        dir: opts.dir,
+        includeTombstoned: opts.include_tombstoned,
+      }),
+    );
   }
 
-  /** Full detail for one memory: the extracted graph, provenance, scoring. */
   /**
    * Store a memory whose embedding the CALLER computed.
    *
@@ -504,28 +587,24 @@ export class BrainBackend {
       deduplicate?: boolean;
     } = {},
   ): Promise<RouteResponse<"POST /v1/memories/vector">> {
-    return this.request(
-      "POST",
-      "/v1/memories/vector",
-      compact({
+    return wire(
+      await this.sdk().encodeVector({
         text,
         vector,
-        model_fingerprint: modelFingerprint,
-        session: opts.session,
+        modelFingerprint,
+        session: big(opts.session),
         kind: opts.kind,
-        salience_hint: opts.salience_hint,
+        salienceHint: opts.salience_hint,
         deduplicate: opts.deduplicate,
       }),
     );
   }
 
+  /** Full detail for one memory: the extracted graph, provenance, scoring. */
   async inspectMemory(memoryId: string): Promise<InspectedMemory | MemoryInspectDto> {
-    const raw = await this.request<RouteResponse<"GET /v1/memories/{id}/inspect">>(
-      "GET",
-      `/v1/memories/${encodeURIComponent(memoryId)}/inspect`,
-      undefined,
+    return summariseArtifact(
+      wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId)),
     );
-    return summariseArtifact(raw);
   }
 
   // ---------------------------------------------------------------------
@@ -538,17 +617,15 @@ export class BrainBackend {
     goal: string,
     opts: PlanOptions = {},
   ): Promise<RouteResponse<"POST /v1/plan">> {
-    return this.request(
-      "POST",
-      "/v1/plan",
-      compact({
+    return wire(
+      await this.sdk().plan({
         start: { text: start },
         goal: { text: goal },
-        max_steps: opts.max_steps,
-        max_wall_time_ms: opts.max_wall_time_ms,
-        max_branches: opts.max_branches,
+        maxSteps: opts.max_steps,
+        maxWallTimeMs: opts.max_wall_time_ms,
+        maxBranches: opts.max_branches,
         strategy: opts.strategy,
-        include_trace: opts.include_trace,
+        includeTrace: opts.include_trace,
       }),
     );
   }
@@ -558,16 +635,14 @@ export class BrainBackend {
     observation: string,
     opts: ReasonOptions = {},
   ): Promise<RouteResponse<"POST /v1/reason">> {
-    return this.request(
-      "POST",
-      "/v1/reason",
-      compact({
+    return wire(
+      await this.sdk().reason({
         observation: { text: observation },
         depth: opts.depth,
-        confidence_threshold: opts.confidence_threshold,
-        max_inferences: opts.max_inferences,
-        budget_wall_time_ms: opts.budget_wall_time_ms,
-        include_trace: opts.include_trace,
+        confidenceThreshold: opts.confidence_threshold,
+        maxInferences: opts.max_inferences,
+        budgetWallTimeMs: opts.budget_wall_time_ms,
+        includeTrace: opts.include_trace,
       }),
     );
   }
@@ -580,24 +655,33 @@ export class BrainBackend {
   async link(
     source: string,
     target: string,
-    kind: string,
+    kind: EdgeKind,
     weight?: number,
   ): Promise<RouteResponse<"POST /v1/links">> {
-    return this.request("POST", "/v1/links", compact({ source, target, kind, weight }));
+    return wire(await this.sdk().link({ source, target, kind, weight }));
   }
 
   /** Remove a typed edge between two memories. */
   async unlink(
     source: string,
     target: string,
-    kind: string,
+    kind: EdgeKind,
   ): Promise<RouteResponse<"DELETE /v1/links">> {
-    return this.request("DELETE", "/v1/links", { source, target, kind });
+    return wire(await this.sdk().unlink({ source, target, kind }));
   }
 
   /** A page of the knowledge graph. */
   async graph(opts: GraphOptions = {}): Promise<RouteResponse<"GET /v1/graph">> {
-    return this.request("GET", withQuery("/v1/graph", opts), undefined);
+    return wire(
+      await this.sdk().graphFetch({
+        limit: opts.limit,
+        cursor: opts.cursor,
+        includeStatements: opts.include_statements,
+        includeMemories: opts.include_memories,
+        includeMemoryEdges: opts.include_memory_edges,
+        includeTombstoned: opts.include_tombstoned,
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -611,15 +695,8 @@ export class BrainBackend {
     aliases?: string[],
     subject?: string,
   ): Promise<RouteResponse<"POST /v1/entities">> {
-    return this.request(
-      "POST",
-      "/v1/entities",
-      compact({
-        entity_type_id: entityTypeId,
-        canonical_name: canonicalName,
-        aliases,
-      }),
-      subject,
+    return wire(
+      await this.sdk(subject).createEntity({ entityTypeId, canonicalName, aliases }),
     );
   }
 
@@ -629,12 +706,16 @@ export class BrainBackend {
     entityTypeId: number,
     opts: ListEntitiesOptions = {},
   ): Promise<RouteResponse<"GET /v1/entities">> {
-    // The edge reads the type as `type_id`; `entity_type_id` is the wire
-    // field's name and reaches it only after that rename.
-    return this.request(
-      "GET",
-      withQuery("/v1/entities", { type_id: entityTypeId, ...opts }),
-      undefined,
+    return wire(
+      await this.sdk().listEntities({
+        typeId: entityTypeId,
+        limit: opts.limit,
+        cursor: opts.cursor,
+        prefix: opts.prefix,
+        mentionCountMin: opts.mention_count_min,
+        includeTombstoned: opts.include_tombstoned,
+        includeMerged: opts.include_merged,
+      }),
     );
   }
 
@@ -643,21 +724,19 @@ export class BrainBackend {
     candidateName: string,
     opts: ResolveEntityOptions = {},
   ): Promise<RouteResponse<"POST /v1/entities/resolve">> {
-    return this.request(
-      "POST",
-      "/v1/entities/resolve",
-      compact({
-        candidate_name: candidateName,
-        resolution_context: opts.resolution_context,
-        type_hint: opts.type_hint,
-        allow_create: opts.allow_create,
+    return wire(
+      await this.sdk().resolveEntity({
+        candidateName,
+        resolutionContext: opts.resolution_context,
+        typeHint: opts.type_hint,
+        allowCreate: opts.allow_create,
       }),
     );
   }
 
   /** One entity by id. */
   async getEntity(entityId: string): Promise<RouteResponse<"GET /v1/entities/{id}">> {
-    return this.request("GET", `/v1/entities/${encodeURIComponent(entityId)}`, undefined);
+    return wire(await this.sdk().getEntity(entityId));
   }
 
   /** Walk the relation graph outward from an entity. */
@@ -665,10 +744,14 @@ export class BrainBackend {
     entityId: string,
     opts: TraverseOptions = {},
   ): Promise<RouteResponse<"POST /v1/entities/{id}/traverse">> {
-    return this.request(
-      "POST",
-      `/v1/entities/${encodeURIComponent(entityId)}/traverse`,
-      compact({ ...opts }),
+    return wire(
+      await this.sdk().traverseRelations(entityId, {
+        direction: opts.direction,
+        relationTypes: opts.relation_types,
+        maxDepth: opts.max_depth,
+        maxNodes: opts.max_nodes,
+        includeSuperseded: opts.include_superseded,
+      }),
     );
   }
 
@@ -677,16 +760,15 @@ export class BrainBackend {
     entityId: string,
     opts: EntityRelationsOptions = {},
   ): Promise<RouteResponse<"GET /v1/entities/{id}/relations">> {
-    return this.request(
-      "GET",
-      withQuery(`/v1/entities/${encodeURIComponent(entityId)}/relations`, {
-        ...opts,
-        relation_type: undefined,
-        // The query field is `type`; `relation_type` is the option's name and
-        // reaches the edge only after this rename.
+    return wire(
+      await this.sdk().listRelations(entityId, {
+        limit: opts.limit,
+        cursor: opts.cursor,
+        direction: opts.direction,
         type: opts.relation_type,
+        includeSuperseded: opts.include_superseded,
+        includeTombstoned: opts.include_tombstoned,
       }),
-      undefined,
     );
   }
 
@@ -698,7 +780,18 @@ export class BrainBackend {
   async listStatements(
     opts: ListStatementsOptions = {},
   ): Promise<RouteResponse<"GET /v1/statements">> {
-    return this.request("GET", withQuery("/v1/statements", opts), undefined);
+    return wire(
+      await this.sdk().listStatements({
+        limit: opts.limit,
+        cursor: opts.cursor,
+        subject: opts.subject,
+        predicate: opts.predicate,
+        kind: opts.kind,
+        minConfidence: opts.min_confidence,
+        onlyCurrent: opts.only_current,
+        includeTombstoned: opts.include_tombstoned,
+      }),
+    );
   }
 
   /** One statement by id. */
@@ -706,13 +799,7 @@ export class BrainBackend {
     statementId: string,
     followSupersession?: boolean,
   ): Promise<RouteResponse<"GET /v1/statements/{id}">> {
-    return this.request(
-      "GET",
-      withQuery(`/v1/statements/${encodeURIComponent(statementId)}`, {
-        follow_supersession: followSupersession,
-      }),
-      undefined,
-    );
+    return wire(await this.sdk().getStatement(statementId, { followSupersession }));
   }
 
   /** One relation by id. */
@@ -720,13 +807,7 @@ export class BrainBackend {
     relationId: string,
     followSupersession?: boolean,
   ): Promise<RouteResponse<"GET /v1/relations/{id}">> {
-    return this.request(
-      "GET",
-      withQuery(`/v1/relations/${encodeURIComponent(relationId)}`, {
-        follow_supersession: followSupersession,
-      }),
-      undefined,
-    );
+    return wire(await this.sdk().getRelation(relationId, { followSupersession }));
   }
 
   // ---------------------------------------------------------------------
@@ -737,7 +818,7 @@ export class BrainBackend {
   async getSchema(
     opts: { namespace?: string; version?: number } = {},
   ): Promise<RouteResponse<"GET /v1/schema">> {
-    return this.request("GET", withQuery("/v1/schema", opts), undefined);
+    return wire(await this.sdk().getSchema(opts));
   }
 
   /** Validate a schema document WITHOUT storing it. */
@@ -745,14 +826,9 @@ export class BrainBackend {
     document: string,
     scope?: string,
   ): Promise<RouteResponse<"POST /v1/schema/validate">> {
-    return this.request(
-      "POST",
-      "/v1/schema/validate",
-      compact({ schema_document: document, scope }),
-    );
+    return wire(await this.sdk().validateSchema({ schemaDocument: document, scope }));
   }
 
-  /** Upload (merge) a schema document. */
   /**
    * REPLACE the active schema rather than merging into it.
    *
@@ -764,28 +840,25 @@ export class BrainBackend {
     document: string,
     opts: { force_drop_existing: boolean; scope?: string },
   ): Promise<RouteResponse<"PUT /v1/schema">> {
-    return this.request(
-      "PUT",
-      "/v1/schema",
-      compact({
-        schema_document: document,
-        force_drop_existing: opts.force_drop_existing,
+    return wire(
+      await this.sdk().replaceSchema({
+        schemaDocument: document,
+        forceDropExisting: opts.force_drop_existing,
         scope: opts.scope,
       }),
     );
   }
 
+  /** Upload (merge) a schema document. */
   async uploadSchema(
     document: string,
-    opts: SchemaOptions & { scope?: string } = {},
+    opts: SchemaOptions & { scope?: "namespace" | "space" } = {},
   ): Promise<RouteResponse<"POST /v1/schema">> {
-    return this.request(
-      "POST",
-      "/v1/schema",
-      compact({
-        schema_document: document,
-        dry_run: opts.dry_run,
-        allow_breaking: opts.allow_breaking,
+    return wire(
+      await this.sdk().uploadSchema({
+        schemaDocument: document,
+        dryRun: opts.dry_run,
+        allowBreaking: opts.allow_breaking,
         scope: opts.scope,
       }),
     );
@@ -810,10 +883,13 @@ export class BrainBackend {
     canonicalName: string,
     opts: { aliases?: string[]; attributes?: string } = {},
   ): Promise<RouteResponse<"PUT /v1/entities/{id}">> {
-    return this.request("PUT", `/v1/entities/${encodeURIComponent(entityId)}`, {
-      canonical_name: canonicalName,
-      ...opts,
-    });
+    return wire(
+      await this.sdk().updateEntity(entityId, {
+        canonicalName,
+        aliases: opts.aliases,
+        attributes: opts.attributes,
+      }),
+    );
   }
 
   /** Rename an entity, keeping the old name as an alias.
@@ -825,9 +901,7 @@ export class BrainBackend {
     entityId: string,
     newCanonicalName: string,
   ): Promise<RouteResponse<"POST /v1/entities/{id}/rename">> {
-    return this.request("POST", `/v1/entities/${encodeURIComponent(entityId)}/rename`, {
-      new_canonical_name: newCanonicalName,
-    });
+    return wire(await this.sdk().renameEntity(entityId, { newCanonicalName }));
   }
 
   /** Fold `merged` into `survivor`. The path id is the one that REMAINS. */
@@ -836,21 +910,20 @@ export class BrainBackend {
     mergedId: string,
     opts: { confidence?: number; reason?: string } = {},
   ): Promise<RouteResponse<"POST /v1/entities/{id}/merge">> {
-    return this.request("POST", `/v1/entities/${encodeURIComponent(survivorId)}/merge`, {
-      merged: mergedId,
-      ...opts,
-    });
+    return wire(
+      await this.sdk().mergeEntities(survivorId, {
+        merged: mergedId,
+        confidence: opts.confidence,
+        reason: opts.reason,
+      }),
+    );
   }
 
   /** Pull an entity back out of the survivor it was merged into. */
   async unmergeEntity(
     entityId: string,
   ): Promise<RouteResponse<"POST /v1/entities/{id}/unmerge">> {
-    return this.request(
-      "POST",
-      `/v1/entities/${encodeURIComponent(entityId)}/unmerge`,
-      {},
-    );
+    return wire(await this.sdk().unmergeEntity(entityId));
   }
 
   /** Tombstone an entity. Soft: it stops appearing in listings, and the rows
@@ -859,11 +932,7 @@ export class BrainBackend {
     entityId: string,
     reason?: string,
   ): Promise<RouteResponse<"DELETE /v1/entities/{id}">> {
-    return this.request(
-      "DELETE",
-      withQuery(`/v1/entities/${encodeURIComponent(entityId)}`, { reason }),
-      undefined,
-    );
+    return wire(await this.sdk().tombstoneEntity(entityId, { reason }));
   }
 
   // ---------------------------------------------------------------------
@@ -885,7 +954,7 @@ export class BrainBackend {
     body: StatementBody,
     subject?: string,
   ): Promise<RouteResponse<"POST /v1/statements">> {
-    return this.request("POST", "/v1/statements", body, subject);
+    return wire(await this.sdk(subject).createStatement(statementInput(body)));
   }
 
   /** Replace a claim with a revised one, keeping both and the link between
@@ -894,11 +963,7 @@ export class BrainBackend {
     statementId: string,
     body: StatementBody,
   ): Promise<RouteResponse<"POST /v1/statements/{id}/supersede">> {
-    return this.request(
-      "POST",
-      `/v1/statements/${encodeURIComponent(statementId)}/supersede`,
-      body,
-    );
+    return wire(await this.sdk().supersedeStatement(statementId, statementInput(body)));
   }
 
   /** Soft-tombstone a claim, keeping the row for audit. */
@@ -906,11 +971,7 @@ export class BrainBackend {
     statementId: string,
     opts: { reason?: number; message?: string } = {},
   ): Promise<RouteResponse<"DELETE /v1/statements/{id}">> {
-    return this.request(
-      "DELETE",
-      withQuery(`/v1/statements/${encodeURIComponent(statementId)}`, opts),
-      undefined,
-    );
+    return wire(await this.sdk().tombstoneStatement(statementId, opts));
   }
 
   /** Retract a claim — the content does not survive.
@@ -921,11 +982,7 @@ export class BrainBackend {
     statementId: string,
     opts: { reason?: number; message?: string } = {},
   ): Promise<RouteResponse<"POST /v1/statements/{id}/retract">> {
-    return this.request(
-      "POST",
-      withQuery(`/v1/statements/${encodeURIComponent(statementId)}/retract`, opts),
-      {},
-    );
+    return wire(await this.sdk().retractStatement(statementId, opts));
   }
 
   /** The full supersession chain for a claim, oldest to newest. */
@@ -933,10 +990,12 @@ export class BrainBackend {
     statementId: string,
     opts: StatementHistoryOptions = {},
   ): Promise<RouteResponse<"GET /v1/statements/{id}/history">> {
-    return this.request(
-      "GET",
-      withQuery(`/v1/statements/${encodeURIComponent(statementId)}/history`, opts),
-      undefined,
+    return wire(
+      await this.sdk().statementHistory(statementId, {
+        limit: opts.limit,
+        cursor: opts.cursor,
+        includeTombstoned: opts.include_tombstoned,
+      }),
     );
   }
 
@@ -949,7 +1008,7 @@ export class BrainBackend {
     body: RelationBody,
     subject?: string,
   ): Promise<RouteResponse<"POST /v1/relations">> {
-    return this.request("POST", "/v1/relations", body, subject);
+    return wire(await this.sdk(subject).createRelation(relationInput(body)));
   }
 
   /** Replace an edge with a revised one, keeping the chain. */
@@ -957,11 +1016,7 @@ export class BrainBackend {
     relationId: string,
     body: RelationBody,
   ): Promise<RouteResponse<"POST /v1/relations/{id}/supersede">> {
-    return this.request(
-      "POST",
-      `/v1/relations/${encodeURIComponent(relationId)}/supersede`,
-      body,
-    );
+    return wire(await this.sdk().supersedeRelation(relationId, relationInput(body)));
   }
 
   /** Tombstone an edge. */
@@ -969,11 +1024,7 @@ export class BrainBackend {
     relationId: string,
     opts: { reason?: number; message?: string } = {},
   ): Promise<RouteResponse<"DELETE /v1/relations/{id}">> {
-    return this.request(
-      "DELETE",
-      withQuery(`/v1/relations/${encodeURIComponent(relationId)}`, opts),
-      undefined,
-    );
+    return wire(await this.sdk().tombstoneRelation(relationId, opts));
   }
 
   // ---------------------------------------------------------------------
@@ -985,18 +1036,18 @@ export class BrainBackend {
   async listSchemaVersions(
     opts: { limit?: number; cursor?: string } = {},
   ): Promise<RouteResponse<"GET /v1/schemas">> {
-    return this.request("GET", withQuery("/v1/schemas", opts), undefined);
+    return wire(await this.sdk().listSchemas(opts));
   }
 
   /** The extractors registered for this namespace. Read-only: extraction is
    *  always on and cannot be toggled. */
   async listExtractors(): Promise<RouteResponse<"GET /v1/extractors">> {
-    return this.request("GET", "/v1/extractors", undefined);
+    return wire(await this.sdk().listExtractors());
   }
 
   /** The entity types this workspace can use, with their numeric ids. */
   async listEntityTypes(): Promise<RouteResponse<"GET /v1/entity-types">> {
-    return this.request("GET", "/v1/entity-types", undefined);
+    return wire(await this.sdk().listEntityTypes());
   }
 
   /** Drop one declared predicate or relation type.
@@ -1013,14 +1064,7 @@ export class BrainBackend {
     name: string,
     opts: { force?: boolean; scope?: string } = {},
   ): Promise<RouteResponse<"DELETE /v1/schema/{kind}/{name}">> {
-    return this.request(
-      "DELETE",
-      withQuery(
-        `/v1/schema/${encodeURIComponent(kind)}/${encodeURIComponent(name)}`,
-        opts,
-      ),
-      undefined,
-    );
+    return wire(await this.sdk().dropSchema(kind, name, opts));
   }
 
   // ---------------------------------------------------------------------
@@ -1032,7 +1076,7 @@ export class BrainBackend {
     text: string,
     opts: QueryOptions = {},
   ): Promise<RouteResponse<"POST /v1/query/explain">> {
-    return this.request("POST", "/v1/query/explain", compact({ text, ...opts }));
+    return wire(await this.sdk().queryExplain(queryInput(text, opts)));
   }
 
   /** Run a query and report what each stage actually cost. The query RUNS. */
@@ -1040,7 +1084,7 @@ export class BrainBackend {
     text: string,
     opts: QueryOptions = {},
   ): Promise<RouteResponse<"POST /v1/query/trace">> {
-    return this.request("POST", "/v1/query/trace", compact({ text, ...opts }));
+    return wire(await this.sdk().queryTrace(queryInput(text, opts)));
   }
 
   // ---------------------------------------------------------------------
@@ -1056,7 +1100,14 @@ export class BrainBackend {
       categories?: string[];
     } = {},
   ): Promise<RouteResponse<"POST /v1/procedural/materialize">> {
-    return this.request("POST", "/v1/procedural/materialize", opts);
+    return wire(
+      await this.sdk().materializeProcedural({
+        sessions: opts.sessions?.map((id) => BigInt(id)),
+        topK: opts.top_k,
+        minConfidence: opts.min_confidence,
+        categories: opts.categories,
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -1074,15 +1125,12 @@ export class BrainBackend {
     sessionId: number,
     title?: string,
   ): Promise<RouteResponse<"POST /v1/sessions">> {
-    return this.request("POST", "/v1/sessions", {
-      session_id: sessionId,
-      ...(title === undefined ? {} : { title }),
-    });
+    return wire(await this.sdk().createSession({ sessionId: BigInt(sessionId), title }));
   }
 
   /** Page through this space's sessions. */
   async listSessions(limit?: number): Promise<RouteResponse<"GET /v1/sessions">> {
-    return this.request("GET", withQuery("/v1/sessions", { limit }), undefined);
+    return wire(await this.sdk().listSessions({ limit }));
   }
 
   /** Retire a session. Soft by default; `hard` erases it. */
@@ -1090,21 +1138,25 @@ export class BrainBackend {
     sessionId: number,
     hard?: boolean,
   ): Promise<RouteResponse<"DELETE /v1/sessions/{id}">> {
-    return this.request(
-      "DELETE",
-      withQuery(`/v1/sessions/${encodeURIComponent(String(sessionId))}`, { hard }),
-      undefined,
-    );
+    return wire(await this.sdk().deleteSession(BigInt(sessionId), { hard }));
   }
 
   /** List the spaces this credential can see. */
   async listSpaces(limit?: number): Promise<RouteResponse<"GET /v1/spaces">> {
-    return this.request("GET", withQuery("/v1/spaces", { limit }), undefined);
+    return wire(await this.sdk().listSpaces({ limit }));
+  }
+
+  /** Counts and stored bytes for one space; the edge answers only for the
+   *  space the request addresses. */
+  async spaceState(
+    space: string,
+  ): Promise<RouteResponse<"GET /v1/spaces/{space}/state">> {
+    return wire(await this.sdk().spaceState(space));
   }
 
   /** Create a space under the caller's namespace. */
   async createSpace(metadata?: string): Promise<RouteResponse<"POST /v1/spaces">> {
-    return this.request("POST", "/v1/spaces", compact({ metadata }));
+    return wire(await this.sdk().createSpace({ metadata }));
   }
 
   /**
@@ -1116,7 +1168,7 @@ export class BrainBackend {
    * confirms that intent has to be checked before this is called.
    */
   async deleteSpace(): Promise<RouteResponse<"DELETE /v1/spaces">> {
-    return this.request("DELETE", "/v1/spaces", undefined);
+    return wire(await this.sdk().deleteSpace());
   }
 
   // ---------------------------------------------------------------------
@@ -1125,13 +1177,13 @@ export class BrainBackend {
 
   /** What this shard supports — limits, enabled tiers, versions. */
   async capabilities(): Promise<RouteResponse<"GET /v1/capabilities">> {
-    return this.request("GET", "/v1/capabilities", undefined);
+    return wire(await this.sdk().capabilities());
   }
 
   /** Which provider key is installed. Returns provider/model/fingerprint —
    *  never the key itself; the response shape has no field for one. */
   async getLlmCredential(): Promise<RouteResponse<"GET /v1/llm-credential">> {
-    return this.request("GET", "/v1/llm-credential", undefined);
+    return wire(await this.sdk().getLlmCredential());
   }
 
   /**
@@ -1147,45 +1199,23 @@ export class BrainBackend {
    */
   async putLlmCredential(
     provider: string,
-    model: string,
+    model: string | undefined,
     apiKey: string,
   ): Promise<RouteResponse<"PUT /v1/llm-credential">> {
-    return this.request("PUT", "/v1/llm-credential", {
-      provider,
-      model,
-      api_key: apiKey,
-    });
-  }
-
-  /** Probe a key against its provider WITHOUT storing it or touching the
-   *  one already registered. */
-  async testLlmCredential(
-    provider: string,
-    model: string,
-    apiKey: string,
-  ): Promise<RouteResponse<"POST /v1/llm-credential/test">> {
-    return this.request("POST", "/v1/llm-credential/test", {
-      provider,
-      model,
-      api_key: apiKey,
-    });
+    return wire(await this.sdk().putLlmCredential({ provider, model, apiKey }));
   }
 
   /** Revoke this tenant's provider key. Reports whether anything was
    *  removed, so "revoked" and "there was nothing there" stay distinct. */
   async deleteLlmCredential(): Promise<RouteResponse<"DELETE /v1/llm-credential">> {
-    return this.request("DELETE", "/v1/llm-credential", undefined);
+    return wire(await this.sdk().deleteLlmCredential());
   }
 
-  /** Re-probe the key already installed, by asking the provider.
-   *
-   *  No argument and no secret in flight: unlike `POST /v1/llm-credential/test`
-   *  — which takes a RAW provider key in its body and is therefore not a tool —
-   *  this checks the stored one. A key that worked at registration can be
-   *  revoked later, and without this the first sign is an opaque upstream 401
-   *  on a write. */
+  /** Re-probe the key already installed, by asking the provider. No secret is
+   *  in flight. A key that worked at registration can be revoked later, and
+   *  without this the first sign is an opaque upstream 401 on a write. */
   async verifyLlmCredential(): Promise<RouteResponse<"POST /v1/llm-credential/verify">> {
-    return this.request("POST", "/v1/llm-credential/verify", {});
+    return wire(await this.sdk().verifyLlmCredential());
   }
 
   /**
@@ -1208,9 +1238,9 @@ export class BrainBackend {
   async drainEvents(
     opts: {
       from_lsn?: number;
-      sessions?: string;
-      kinds?: string;
-      memories?: string;
+      sessions?: number[];
+      kinds?: string[];
+      memories?: string[];
       include_history?: boolean;
     },
     maxEvents: number,
@@ -1218,129 +1248,37 @@ export class BrainBackend {
   ): Promise<{ events: DrainedEvent[]; last_lsn: number | null; truncated: boolean }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), waitMs);
-    const path = withQuery("/v1/subscribe", opts);
-    let res: Response;
-    try {
-      res = await fetch(`${this.cfg.backendUrl}${path}`, {
-        method: "GET",
-        headers: this.headers("text/event-stream"),
-        signal: controller.signal,
-      });
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof Error && err.name === "AbortError") {
-        return { events: [], last_lsn: null, truncated: false };
-      }
-      throw new BackendError(502, `subscribe failed: ${String(err)}`);
-    }
-    if (!res.ok) {
-      clearTimeout(timer);
-      throw new BackendError(res.status, await res.text(), retryAfterSecs(res));
-    }
-
     const events: DrainedEvent[] = [];
     let lastLsn: number | null = null;
-    let truncated = false;
-    const reader = res.body?.getReader();
-    if (reader === undefined) {
-      clearTimeout(timer);
-      return { events, last_lsn: lastLsn, truncated };
-    }
-    const decoder = new TextDecoder();
-    let buffer = "";
     try {
-      while (events.length < maxEvents) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // SSE frames are separated by a blank line; `id:` carries the LSN
-        // and `data:` the JSON payload.
-        let split = buffer.indexOf("\n\n");
-        while (split !== -1 && events.length < maxEvents) {
-          const frame = buffer.slice(0, split);
-          buffer = buffer.slice(split + 2);
-          const data = frame
-            .split("\n")
-            .filter((l) => l.startsWith("data:"))
-            .map((l) => l.slice(5).trim())
-            .join("");
-          const id = frame
-            .split("\n")
-            .find((l) => l.startsWith("id:"))
-            ?.slice(3)
-            .trim();
-          if (id !== undefined && /^\d+$/.test(id)) lastLsn = Number(id);
-          if (data !== "") {
-            try {
-              // Trusted to the same degree as any other response body: the
-              // contract says what a frame carries, and nothing re-checks it.
-              events.push(JSON.parse(data) as SubscriptionEventDto);
-            } catch {
-              events.push({ raw: data });
-            }
-          }
-          split = buffer.indexOf("\n\n");
+      const feed = await this.sdk().subscribe(
+        {
+          fromLsn: big(opts.from_lsn),
+          sessions: opts.sessions?.map((id) => BigInt(id)),
+          kinds: opts.kinds,
+          memories: opts.memories,
+          includeHistory: opts.include_history,
+        },
+        { signal: controller.signal },
+      );
+      try {
+        for await (const item of feed) {
+          if (item.kind === "closed") break;
+          if (item.kind !== "event") continue;
+          events.push(toWire(item.event) as DrainedEvent);
+          if (events.length >= maxEvents) break;
         }
+      } finally {
+        const id = feed.lastEventId;
+        if (id !== undefined && /^\d+$/.test(id)) lastLsn = Number(id);
+        await feed.close();
       }
-      truncated = events.length >= maxEvents;
     } catch (err) {
-      // An abort is the deadline doing its job, not a failure.
-      if (!(err instanceof Error && err.name === "AbortError")) throw err;
-    } finally {
-      clearTimeout(timer);
-      await reader.cancel().catch(() => {});
-    }
-    return { events, last_lsn: lastLsn, truncated };
-  }
-
-  /**
-   * The headers every request carries: the caller's credential, and the
-   * caller's space and subject when set. `subject` replaces the scope subject
-   * for one call.
-   */
-  private headers(accept: string, subject?: string): Record<string, string> {
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.credential}`,
-      accept,
-    };
-    if (this.scope.space !== undefined) headers["x-brain-space"] = this.scope.space;
-    const filedUnder = subject ?? this.scope.subject;
-    if (filedUnder !== undefined) headers["x-brain-subject"] = filedUnder;
-    return headers;
-  }
-
-  private async request<T>(
-    method: string,
-    path: string,
-    body: unknown,
-    subject?: string,
-  ): Promise<T> {
-    const headers = this.headers("application/json", subject);
-    if (body !== undefined) headers["content-type"] = "application/json";
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.cfg.requestTimeoutMs);
-    let res: Response;
-    try {
-      res = await fetch(`${this.cfg.backendUrl}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new BackendError(504, `request to ${path} timed out`);
-      }
-      throw new BackendError(502, `request to ${path} failed: ${String(err)}`);
+      // The deadline ending the drain is the drain doing its job.
+      if (!controller.signal.aborted) throw err;
     } finally {
       clearTimeout(timer);
     }
-
-    const text = await res.text();
-    if (!res.ok) {
-      throw new BackendError(res.status, text, retryAfterSecs(res));
-    }
-    return (text ? JSON.parse(text) : {}) as T;
+    return { events, last_lsn: lastLsn, truncated: events.length >= maxEvents };
   }
 }

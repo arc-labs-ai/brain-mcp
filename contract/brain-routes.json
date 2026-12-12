@@ -1,6 +1,6 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
-  "source_sha256": "b03ac896751efcd74e44479f47ab7400f150a5dffc8a3d1eb839111d4ccc8d9c",
+  "source_sha256": "591b92a2f371aaf92ad46e5937b0870acde77a55507cea8d37fac02365a0ee68",
   "generated_from": 58,
   "routes": [
     {
@@ -82,10 +82,6 @@
     {
       "method": "PUT",
       "path": "/v1/llm-credential"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/llm-credential/test"
     },
     {
       "method": "POST",
@@ -201,6 +197,10 @@
     },
     {
       "method": "GET",
+      "path": "/v1/spaces/{id}/state"
+    },
+    {
+      "method": "GET",
       "path": "/v1/statements"
     },
     {
@@ -237,15 +237,18 @@
     }
   ],
   "fields": [
+    "age_bound_unix_nanos",
     "aliases",
     "allow_breaking",
     "allow_create",
+    "allow_duplicates",
     "api_key",
     "as_of_record_time_unix_nanos",
     "attributes",
     "budget_wall_time_ms",
     "candidate_name",
     "canonical_name",
+    "claims_cursor",
     "confidence",
     "confidence_min",
     "confidence_threshold",
@@ -265,9 +268,11 @@
     "force_drop_existing",
     "from_entity",
     "from_lsn",
+    "from_unix_nanos",
     "fusion",
     "goal",
     "hard",
+    "include_edges",
     "include_graph",
     "include_history",
     "include_memories",
@@ -275,9 +280,11 @@
     "include_merged",
     "include_statements",
     "include_superseded",
+    "include_text",
     "include_tombstoned",
     "include_trace",
     "kind",
+    "kind_filter",
     "kinds",
     "limit",
     "max_branches",
@@ -314,14 +321,20 @@
     "relation_type",
     "relation_types",
     "resolution_context",
+    "resolved_cell",
     "retrievers",
+    "salience_floor",
     "salience_hint",
+    "salience_max",
+    "salience_min",
     "schema_document",
     "schema_version",
     "scope",
     "session",
+    "session_filter",
     "session_id",
     "sessions",
+    "sort",
     "source",
     "start",
     "statement",
@@ -329,15 +342,20 @@
     "subject",
     "target",
     "text",
+    "text_contains",
+    "time_axis",
     "time_range",
     "title",
     "to_entity",
+    "to_unix_nanos",
     "type_hint",
     "type_id",
     "valid_from_unix_nanos",
     "valid_to_unix_nanos",
     "vector",
     "version",
+    "wait",
+    "want",
     "weight"
   ]
 }

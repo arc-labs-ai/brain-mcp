@@ -180,12 +180,15 @@ describe("response hygiene", () => {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const addr = server.address();
     if (addr === null || typeof addr === "string") throw new Error("no port");
-    const backend = new BrainBackend({
-      backendUrl: `http://127.0.0.1:${addr.port}`,
-      requestTimeoutMs: 5000,
-    } as Config);
+    const backend = new BrainBackend(
+      {
+        backendUrl: `http://127.0.0.1:${addr.port}`,
+        requestTimeoutMs: 5000,
+      } as Config,
+      "brain_test_key",
+    );
 
-    const out = await backend.inspectMemory("c1", "42");
+    const out = await backend.inspectMemory("42");
     const artifact = out.artifact as Record<string, unknown>;
     const summary = artifact.vector as Record<string, unknown>;
 

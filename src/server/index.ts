@@ -65,13 +65,13 @@ import { queryTools } from "./tools/query.js";
 import { schemaTools } from "./tools/schema.js";
 import { workspaceTools } from "./tools/workspace.js";
 
-const SERVER_NAME = "brain-mcp";
+export const SERVER_NAME = "brain-mcp";
 // Reported to the client as `serverInfo.version` on initialize, so it has to
 // track package.json. It is hand-written rather than imported because the
 // published layout puts package.json outside dist/; release-please stamps it
 // via the annotation, which is why this file is in `extra-files`. It had
 // already drifted once -- 0.1.1 shipped reporting 0.1.0.
-const SERVER_VERSION = "0.4.3"; // x-release-please-version
+export const SERVER_VERSION = "0.4.3"; // x-release-please-version
 
 /**
  * Whether this process's environment belongs to the user.

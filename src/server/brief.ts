@@ -36,7 +36,10 @@ function rows(value: unknown): Row[] {
 
 /** A unix-nanosecond instant as ISO-8601, or undefined when unset. */
 export function isoFromNanos(value: unknown): string | undefined {
-  const nanos = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  const nanos =
+    typeof value === "bigint" || (typeof value === "string" && /^\d+$/.test(value))
+      ? Number(value)
+      : value;
   if (typeof nanos !== "number" || !Number.isFinite(nanos) || nanos <= 0)
     return undefined;
   const date = new Date(nanos / 1_000_000);

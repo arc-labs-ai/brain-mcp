@@ -5,7 +5,11 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UnmappableContractError, generateResponseTypes } from "./contract-types.mjs";
+import {
+  UnmappableContractError,
+  generateResponseTypes,
+  isBorrowedReference,
+} from "./contract-types.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /* WHERE THE CONTRACT IS READ FROM.
@@ -88,9 +92,13 @@ await mkdir(dirname(snapshotPath), { recursive: true });
 await writeFile(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
 await writeFile(typesPath, types, "utf8");
 
-if (contract.unparsed.length > 0) {
+// A field typed with a brain-db-sdk wire type is reported as a reference with
+// no definition; the generator states those types itself, so only the rest
+// are real gaps.
+const unparsed = contract.unparsed.filter((item) => !isBorrowedReference(item));
+if (unparsed.length > 0) {
   console.error(
-    `The contract reports ${contract.unparsed.length} unparsed item(s); routes or fields may be missing from what was just written.`,
+    `The contract reports ${unparsed.length} unparsed item(s); routes or fields may be missing from what was just written:\n  ${unparsed.join("\n  ")}`,
   );
   process.exitCode = 1;
 }

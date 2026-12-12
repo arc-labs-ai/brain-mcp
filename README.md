@@ -266,6 +266,7 @@ default.
 | `list_sessions` | `limit?` | The sessions in this workspace. |
 | `delete_session` | `session_id`, `hard?` | Retire a session. Soft by default, which leaves its memories in place. Refused on a created space. |
 | `list_spaces` | `limit?` | The spaces this credential can see. Reads namespace data, not space memories. It can be empty while your space exists; `whoami` says which one you write to. |
+| `space_state` | `space` (UUID, `space_id` from `whoami`) | Counts (memories, entities, relations, sessions) and stored bytes for the space the call addresses; a figure reads `unknown` while it rebuilds. |
 | `create_space` | `metadata?` | Provision the space this connection addresses — the key's own, or the one named by `X-Brain-Space` / `BRAIN_SPACE` — and report its stats. A key allowed to create spaces creates one on first use, so this is rarely needed. Idempotent: `created: false` means it already existed. A space is an isolation boundary, unlike a session. |
 | `delete_space` | `confirm_space_id` | Erase the space this connection addresses — every memory, and the typed graph derived from it. Refused on a created space. No soft mode and nothing restores it. `confirm_space_id` is required and must equal the `space_id` `whoami` reports; a value that does not match is refused and deletes nothing. |
 | `subscribe_events` | `from_lsn?`, `include_history?`, `max_events?`, `wait_ms?`, `sessions?`, `memories?` | Read what changed since a point in the feed. Returns a **bounded slice and closes** — it does not stream. Pass the returned `last_lsn` back as `from_lsn` to continue without gaps. An empty result means nothing happened in the window. |
@@ -279,7 +280,6 @@ default.
 | `llm_credential_status` | — | Whether this workspace has an LLM provider key, and which provider and model it is for. Returns a display fingerprint, never the key. Use to confirm the cause when a write is refused for a missing key. |
 | `verify_llm_credential` | — | Re-check the stored key by asking the provider. Takes nothing and sends no secret. A key that worked at registration can be revoked later, and without this the first sign is an opaque upstream failure on a write. |
 | `put_llm_credential` | `provider`, `model`, `api_key_env` | Install this workspace's provider key, so writes can be extracted. Takes the **name of an environment variable**, never a key — the handler reads it, so the secret never enters a tool argument. Verified with the provider before it is stored. **stdio only.** |
-| `test_llm_credential` | `provider`, `model`, `api_key_env` | Probe a key against the provider without storing it or touching the registered one. Same env-var rule as above. **stdio only.** |
 | `delete_llm_credential` | — | Revoke the provider key. **Every subsequent write is refused** until one is registered again. Incident response, not cleanup. **stdio only.** |
 ### How the hazardous routes are shaped
 

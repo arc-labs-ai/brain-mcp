@@ -187,30 +187,6 @@ export const localKeyTools: readonly ToolDefinition[] = [
     },
   ),
   defineTool(
-    "test_llm_credential",
-    {
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      title: "Test a provider key",
-      description:
-        "Check a provider key WITHOUT storing it. For the registered key use " +
-        "`verify_llm_credential`.",
-      inputSchema: credentialFields,
-    },
-    async (backend, { provider, model, api_key_env }) => {
-      const found = keyFromEnv(api_key_env);
-      if (!found.ok) return refuse(found.problem, found.fix);
-      try {
-        return ok(await backend.testLlmCredential(provider, model, found.key));
-      } catch (err) {
-        return fail(err);
-      }
-    },
-  ),
-  defineTool(
     "delete_llm_credential",
     {
       annotations: {

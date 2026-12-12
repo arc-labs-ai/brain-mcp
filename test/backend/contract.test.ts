@@ -389,6 +389,12 @@ const ROUTES: RouteCase[] = [
   { tool: "list_schema_versions", args: {}, method: "GET", path: "/v1/schemas" },
   { tool: "list_sessions", args: {}, method: "GET", path: "/v1/sessions" },
   { tool: "list_spaces", args: {}, method: "GET", path: "/v1/spaces" },
+  {
+    tool: "space_state",
+    args: { space: "01a26943-6082-7f03-a038-8c6799bae39b" },
+    method: "GET",
+    path: "/v1/spaces/01a26943-6082-7f03-a038-8c6799bae39b/state",
+  },
   { tool: "list_statements", args: {}, method: "GET", path: "/v1/statements" },
   { tool: "llm_credential_status", args: {}, method: "GET", path: "/v1/llm-credential" },
   {
@@ -548,12 +554,6 @@ const ROUTES: RouteCase[] = [
     args: { provider: "openai", model: "gpt-4o-mini", api_key_env: KEY_ENV },
     method: "PUT",
     path: "/v1/llm-credential",
-  },
-  {
-    tool: "test_llm_credential",
-    args: { provider: "openai", model: "gpt-4o-mini", api_key_env: KEY_ENV },
-    method: "POST",
-    path: "/v1/llm-credential/test",
   },
 ];
 
