@@ -87,9 +87,10 @@ export interface FoldableHit {
   created_at_unix_nanos?: unknown;
 }
 
-/** One entry of a folded answer: the hit shown, and the ids folded into it. */
+/** One entry of a folded answer, with members ordered from the retained hit. */
 export interface Folded<T> {
   hit: T;
+  members: readonly T[];
   collapsed: string[];
 }
 
@@ -136,9 +137,11 @@ export class ClaimFold<T extends FoldableHit> {
     return this.groups.map((group) => {
       let shown = group[0] as T;
       for (const member of group) if (storedAt(member) > storedAt(shown)) shown = member;
+      const others = group.filter((member) => member !== shown);
       return {
         hit: shown,
-        collapsed: group.filter((m) => m !== shown).map((m) => m.memory_id),
+        members: [shown, ...others],
+        collapsed: others.map((member) => member.memory_id),
       };
     });
   }

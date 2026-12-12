@@ -7,7 +7,15 @@
 
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
-import { detail, memoryHit, memoryItem, page, recallAnswer, shaped } from "../brief.js";
+import {
+  detail,
+  memoryHit,
+  memoryItem,
+  page,
+  recallAnswer,
+  recallHit,
+  shaped,
+} from "../brief.js";
 import { ClaimFold, type FoldableHit, cosine } from "../collapse.js";
 import { fail, ok } from "../result.js";
 import { cursor, endUserSubject, includeTombstoned, unixNanos } from "../schema.js";
@@ -143,17 +151,18 @@ async function foldedRecall(
   }
   const entries = fold.entries().slice(0, want);
   const accounted = entries.reduce((n, e) => n + 1 + e.collapsed.length, 0);
-  const brief = recallAnswer({
-    ...answer,
-    memories: entries.map((e) => e.hit),
-    evidence_complete: accounted < hits.length ? false : answer.evidence_complete,
+  const memories = entries.map(({ hit, members, collapsed }) => {
+    const row = recallHit(hit, members);
+    if (collapsed.length > 0) row.collapsed = collapsed;
+    return row;
   });
-  const rows = brief.memories as Record<string, unknown>[];
-  entries.forEach((e, i) => {
-    const row = rows[i];
-    if (row !== undefined && e.collapsed.length > 0) row.collapsed = e.collapsed;
-  });
-  return brief;
+  return recallAnswer(
+    {
+      ...answer,
+      evidence_complete: accounted < hits.length ? false : answer.evidence_complete,
+    },
+    memories,
+  );
 }
 
 export const memoryTools: readonly ToolDefinition[] = [
@@ -270,6 +279,7 @@ export const memoryTools: readonly ToolDefinition[] = [
         "can both appear: prefer what the user stated over what an agent " +
         "recorded, and ask when unclear. Hits stating one claim are folded " +
         "into the newest; `collapsed` lists the others' ids. " +
+        "When present, `facts` lists up to four matched statement texts per entry. " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {

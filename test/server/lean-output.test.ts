@@ -11,6 +11,7 @@ import { type Server, createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { MatchedStatementDto } from "../../src/backend/contract-types.js";
 import { BrainBackend, EmbeddingCache } from "../../src/backend/index.js";
 import type { Config, LogLevel } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
@@ -26,7 +27,9 @@ const seen: Seen[] = [];
 /** The similarity the fake recall reports for its one hit. */
 let topScore = 0.5;
 /** When set, the fake recall returns these hits, in this order, instead. */
-let hits: Array<{ id: string; similarity: number; created?: number }> | undefined;
+let hits:
+  | Array<{ id: string; similarity: number; created?: number; facts?: string[] }>
+  | undefined;
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
 /** When true, the fake gateway refuses every forget as not found. */
@@ -50,11 +53,19 @@ const RECEIPT = {
   outcome: { kind: "ok" },
 };
 
+const HIT_ID = "316912650057928233952118636544";
+const NEGATED_FACT = "Ana does not like coffee";
+
+function matchedStatement(text: string): MatchedStatementDto {
+  return { text, subject: "Ana", event_at_unix_nanos: null };
+}
+
 /** A hit as the gateway sends it: the content plus scoring and log internals. */
 function gatewayHit(
   score: number,
-  id = "316912650057928233952118636544",
+  id = HIT_ID,
   created = 1797062406000000000,
+  facts: string[] = [],
 ) {
   return {
     memory_id: id,
@@ -70,7 +81,10 @@ function gatewayHit(
     session_id: 0,
     last_accessed_at_unix_nanos: 1797062406000000000,
     edges: null,
-    contributing_retrievers: [0, 1],
+    contributing_retrievers: facts.length
+      ? ["semantic", "lexical", "statement"]
+      : ["semantic", "lexical"],
+    matched_statements: facts.map(matchedStatement),
     salience_initial: 0.5,
     access_count: 0,
     lsn: 125,
@@ -87,7 +101,7 @@ function reply(method: string, url: string): unknown {
     return {
       shape: "passages",
       evidence_complete: true,
-      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created)) ?? [
+      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created, h.facts)) ?? [
         gatewayHit(topScore),
       ],
       shape_disposition: 0,
@@ -281,6 +295,9 @@ describe("the tools/list listing", () => {
     const client = await connected(false);
     const { tools } = await client.listTools();
     await client.close();
+    expect(tools.find((tool) => tool.name === "recall")?.description).toContain(
+      "`facts`",
+    );
     // 81 KB before the listing was cut; every byte is paid on every turn.
     expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(40_000);
   });
@@ -293,7 +310,7 @@ describe("the tools/list listing", () => {
 });
 
 describe("read results are brief by default", () => {
-  it("recall returns id, text, when and similarity per memory, and no receipt", async () => {
+  it("recall omits facts when no statements matched", async () => {
     const { json, text } = await call("recall", { query: "when is the standup" });
     expect(json).toEqual({
       memories: [
@@ -308,10 +325,29 @@ describe("read results are brief by default", () => {
     expect(text).not.toContain("\n");
   });
 
+  it.each([10, 21])(
+    "recall projects singleton facts within the byte budget (max_results %i)",
+    async (max_results) => {
+      hits = [{ id: HIT_ID, similarity: 0.5, facts: [NEGATED_FACT] }];
+      const { json, text } = await call("recall", { query: "coffee", max_results });
+      expect(json.memories[0].facts).toEqual([NEGATED_FACT]);
+      expect(json.memories[0]).not.toHaveProperty("matched_statements");
+      expect(Buffer.byteLength(text)).toBeLessThan(200);
+    },
+  );
+
   it('recall with detail: "full" returns the backend body unchanged', async () => {
+    hits = [{ id: HIT_ID, similarity: 0.5, facts: [NEGATED_FACT] }];
     const { json } = await call("recall", { query: "q", detail: "full" });
     expect(json.receipt).toEqual({ ...RECEIPT, provider_usage: [] });
     expect(json.memories[0].lsn).toBe(125);
+    expect(json.memories[0].matched_statements).toEqual([matchedStatement(NEGATED_FACT)]);
+    expect(json.memories[0].contributing_retrievers).toEqual([
+      "semantic",
+      "lexical",
+      "statement",
+    ]);
+    expect(json.memories[0]).not.toHaveProperty("facts");
   });
 
   it("list_statements drops extractor bookkeeping and unset instants", async () => {
@@ -492,6 +528,31 @@ describe("recall folds hits that state one claim", () => {
     const { json } = await call("recall", { query: "standup", max_results: 2 });
     expect(json.memories.map((m: { memory_id: string }) => m.memory_id)).toEqual([B, C]);
     expect(json.memories[0].collapsed).toEqual([A]);
+  });
+
+  it("folds the first four distinct fact texts in retained-first encounter order", async () => {
+    const variant = "Ana does not like Coffee";
+    const shared = "Ana attends standup";
+    const fourth = "Ana works remotely";
+    hits = [
+      { id: A, similarity: 0.8, created: 100, facts: [NEGATED_FACT, variant] },
+      { id: B, similarity: 0.7, created: 200, facts: [NEGATED_FACT, shared] },
+      {
+        id: C,
+        similarity: 0.6,
+        created: 150,
+        facts: [shared, fourth, "Ana works Fridays"],
+      },
+    ];
+    vectors = { [A]: [1, 0], [B]: [1, 0], [C]: [1, 0] };
+    const { json, text } = await call("recall", { query: "Ana", max_results: 3 });
+    expect(json.memories).toHaveLength(1);
+    expect(json.memories[0]).toMatchObject({
+      memory_id: B,
+      collapsed: [A, C],
+      facts: [NEGATED_FACT, shared, variant, fourth],
+    });
+    expect(Buffer.byteLength(text)).toBeLessThan(350);
   });
 
   it("keeps distinct hits, cuts to max_results and says more exists", async () => {

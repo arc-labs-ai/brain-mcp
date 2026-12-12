@@ -80,6 +80,31 @@ export function memoryHit(value: unknown): Row {
   });
 }
 
+const MAX_RECALL_FACTS = 4;
+
+/** Distinct matched statement texts, in retained-hit and statement order. */
+function recallFacts(hits: readonly unknown[]): string[] | undefined {
+  const facts = new Set<string>();
+  for (const hit of hits) {
+    const statements = row(hit).matched_statements;
+    if (!Array.isArray(statements)) continue;
+    for (const statement of statements) {
+      const { text } = row(statement);
+      if (typeof text !== "string") continue;
+      facts.add(text);
+      if (facts.size === MAX_RECALL_FACTS) return [...facts];
+    }
+  }
+  return facts.size > 0 ? [...facts] : undefined;
+}
+
+export function recallHit(value: unknown, members: readonly unknown[] = [value]): Row {
+  const hit = memoryHit(value);
+  const facts = recallFacts(members);
+  if (facts !== undefined) hit.facts = facts;
+  return hit;
+}
+
 /** One listed memory: id, text, when. */
 export function memoryItem(value: unknown): Row {
   const m = row(value);
@@ -147,11 +172,11 @@ export function relation(value: unknown): Row {
  * A recall answer: the hits, plus `evidence_complete` only when it is false
  * (the one case an agent acts on), and claims or a trace when present.
  */
-export function recallAnswer(value: unknown): Row {
+export function recallAnswer(value: unknown, memories?: Row[]): Row {
   const r = row(value);
   const claims = Array.isArray(r.claims) && r.claims.length > 0 ? r.claims : undefined;
   return present({
-    memories: rows(r.memories).map(memoryHit),
+    memories: memories ?? rows(r.memories).map((hit) => recallHit(hit)),
     evidence_complete: r.evidence_complete === false ? false : undefined,
     claims,
     trace: r.trace,
