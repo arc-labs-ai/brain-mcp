@@ -5,11 +5,11 @@
  * surface is shaped this way and which operations are deliberately absent.
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok } from "../result.js";
 import { cursor, includeTombstoned } from "../schema.js";
+import { type ToolDefinition, defineTool } from "../surface.js";
 
 const memoryEdgeKinds = [
   "caused",
@@ -27,16 +27,10 @@ const memoryEdgeKind = z.preprocess(
   z.enum(memoryEdgeKinds),
 );
 
-const memoryEdgeKindDescription =
-  "Bare memory edge kind — never a namespace-qualified name such as `brain:caused`. " +
-  "Choose `caused` when the source caused the target; `followed_by` when the source " +
-  "happened before the target; `derived_from` when the target was consolidated or " +
-  "summarised from the source; `similar_to` for symmetric similarity; `contradicts` " +
-  "for symmetric contradiction; `supports` when the source is evidence for the target; " +
-  "`references` for a citation/link; or `part_of` when the source is part of the target.";
+const memoryEdgeKindDescription = "Bare kind, not `brain:caused`; read source → target.";
 
-export function registerGraphTools(server: McpServer, backend: BrainBackend): void {
-  server.registerTool(
+export const graphTools: readonly ToolDefinition[] = [
+  defineTool(
     "link",
     {
       annotations: {
@@ -45,12 +39,7 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
         idempotentHint: true,
       },
       title: "Link memories",
-      description:
-        "Connect two memories with a typed edge (caused, followed_by, " +
-        "derived_from, similar_to, contradicts, supports, references, part_of). " +
-        "Use when the relationship is real but neither memory states it. " +
-        "Read the result back with inspect_memory, whose `edges` lists the " +
-        "links in both directions.",
+      description: "Connect two memories with a typed edge; `unlink` removes it.",
       inputSchema: {
         source: z.string().min(1).describe("Source memory id."),
         target: z.string().min(1).describe("Target memory id."),
@@ -60,22 +49,18 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
           .min(-1)
           .max(1)
           .optional()
-          .describe(
-            "Edge strength, default 1.0. `0..1` for every kind except " +
-              "`contradicts`, which takes `-1..1` so the sign can carry which " +
-              "way the contradiction runs.",
-          ),
+          .describe("Default 1. 0..1, except `contradicts` takes -1..1."),
       },
     },
-    async ({ source, target, kind, weight }) => {
+    async (backend, { source, target, kind, weight }) => {
       try {
         return ok(await backend.link(source, target, kind, weight));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "unlink",
     {
       annotations: {
@@ -84,24 +69,22 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
         idempotentHint: true,
       },
       title: "Unlink memories",
-      description: "Remove a typed edge between two memories. Idempotent.",
+      description: "Remove a typed edge between two memories.",
       inputSchema: {
         source: z.string().min(1).describe("Source memory id."),
         target: z.string().min(1).describe("Target memory id."),
-        kind: memoryEdgeKind.describe(
-          `Edge kind to remove. ${memoryEdgeKindDescription}`,
-        ),
+        kind: memoryEdgeKind.describe(memoryEdgeKindDescription),
       },
     },
-    async ({ source, target, kind }) => {
+    async (backend, { source, target, kind }) => {
       try {
         return ok(await backend.unlink(source, target, kind));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "graph",
     {
       annotations: {
@@ -110,11 +93,7 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
         idempotentHint: true,
       },
       title: "Read the graph",
-      description:
-        "A page of the workspace's knowledge graph — entities and the relations " +
-        "between them. Use to see structure; use recall to answer a question. " +
-        "This is the typed-entity layer: edges asserted with `link` join two " +
-        "memories and do NOT appear here — read those from inspect_memory.",
+      description: "A page of the entity graph: entities and their relations.",
       inputSchema: {
         limit: z
           .number()
@@ -122,47 +101,34 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
           .min(1)
           .max(500)
           .optional()
-          .describe(
-            "Internal scan budget, 1-500 (default 200), not a row count. " +
-              "Size pages by what comes back and follow `next_cursor` rather " +
-              "than trusting `limit`.",
-          ),
+          .describe("Scan budget (default 200), not a row count; follow `next_cursor`."),
         cursor: cursor.optional(),
         include_statements: z
           .boolean()
           .optional()
-          .describe(
-            "Also emit statement nodes whose object is a literal value, with " +
-              "their `has_statement` edges. Without this the page carries only " +
-              "entity-to-entity structure.",
-          ),
+          .describe("Add literal-valued statement nodes."),
         include_memories: z
           .boolean()
           .optional()
-          .describe(
-            "Also emit the source memory nodes and the `mentions` edges tying " +
-              "them to entities — where each fact came from.",
-          ),
+          .describe("Add source memories and their `mentions` edges."),
         include_memory_edges: z
           .boolean()
           .optional()
-          .describe(
-            "Also emit the memory-to-memory edges (`similar_to`, " +
-              "`followed_by`, and anything asserted with `link`) between this " +
-              "page's memory nodes. Requires `include_memories`; asking for it " +
-              "alone is rejected.",
-          ),
+          .describe("Add memory-to-memory edges; needs include_memories."),
         include_tombstoned: includeTombstoned.optional(),
       },
     },
-    async ({
-      limit,
-      cursor,
-      include_statements,
-      include_memories,
-      include_memory_edges,
-      include_tombstoned,
-    }) => {
+    async (
+      backend,
+      {
+        limit,
+        cursor,
+        include_statements,
+        include_memories,
+        include_memory_edges,
+        include_tombstoned,
+      },
+    ) => {
       try {
         return ok(
           await backend.graph({
@@ -178,5 +144,5 @@ export function registerGraphTools(server: McpServer, backend: BrainBackend): vo
         return fail(err);
       }
     },
-  );
-}
+  ),
+];

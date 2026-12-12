@@ -29,10 +29,26 @@ export class BackendError extends Error {
   constructor(
     readonly status: number,
     readonly body: string,
+    /** Seconds the backend's `Retry-After` header asked the caller to wait. */
+    readonly retryAfterSecs?: number,
   ) {
     super(`brain backend returned ${status}: ${body.slice(0, 500)}`);
     this.name = "BackendError";
   }
+}
+
+/**
+ * The wait a response's `Retry-After` header names, in whole seconds: either
+ * form RFC 9110 allows (delta-seconds or an HTTP-date). Absent or unreadable
+ * gives undefined.
+ */
+function retryAfterSecs(res: Response): number | undefined {
+  const value = res.headers.get("retry-after")?.trim();
+  if (value === undefined || value === "") return undefined;
+  if (/^\d+$/.test(value)) return Number(value);
+  const at = Date.parse(value);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 /**
@@ -1219,7 +1235,7 @@ export class BrainBackend {
     }
     if (!res.ok) {
       clearTimeout(timer);
-      throw new BackendError(res.status, await res.text());
+      throw new BackendError(res.status, await res.text(), retryAfterSecs(res));
     }
 
     const events: DrainedEvent[] = [];
@@ -1323,7 +1339,7 @@ export class BrainBackend {
 
     const text = await res.text();
     if (!res.ok) {
-      throw new BackendError(res.status, text);
+      throw new BackendError(res.status, text, retryAfterSecs(res));
     }
     return (text ? JSON.parse(text) : {}) as T;
   }

@@ -32,6 +32,7 @@ import express, {
 import { BrainBackend, type RequestScope } from "./backend/index.js";
 import { type Config, ConfigError, loadConfig } from "./config/index.js";
 import { buildServer } from "./server/index.js";
+import { CallLog } from "./server/log.js";
 
 const JSONRPC_METHOD_NOT_ALLOWED = -32000;
 /** JSON-RPC "Invalid Request" — the body never became a valid envelope. */
@@ -102,6 +103,7 @@ function methodNotAllowed(res: Response): void {
 
 /** Build the Express app for `cfg` without binding a port (testable). */
 export function buildApp(cfg: Config): Express {
+  const callLog = new CallLog(cfg.logLevel);
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
@@ -150,7 +152,7 @@ export function buildApp(cfg: Config): Express {
       return;
     }
     const backend = new BrainBackend(cfg, credential, scopeFrom(req));
-    const server = buildServer(backend, { readsLocalEnvironment: false });
+    const server = buildServer(backend, { readsLocalEnvironment: false, callLog });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
@@ -267,6 +269,7 @@ async function serveStdio(cfg: Config): Promise<void> {
   const scope: RequestScope = { space: cfg.space, subject: cfg.subject };
   const server = buildServer(new BrainBackend(cfg, cfg.apiKey, scope), {
     readsLocalEnvironment: true,
+    callLog: new CallLog(cfg.logLevel),
   });
   const transport = new StdioServerTransport();
   const space = cfg.space === undefined ? "" : ` space ${cfg.space}`;

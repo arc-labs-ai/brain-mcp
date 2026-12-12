@@ -10,9 +10,13 @@
  * surface is shaped this way and which operations are deliberately absent.
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type {
+  StatementObjectDto,
+  StatementValueDto,
+} from "../../backend/contract-types.js";
 import type { BrainBackend } from "../../backend/index.js";
+import { detail, page, relation, shaped, statement } from "../brief.js";
 import { fail, ok } from "../result.js";
 import {
   claimEvidence,
@@ -21,158 +25,139 @@ import {
   includeTombstoned,
   unixNanos,
 } from "../schema.js";
+import { type ToolDefinition, defineTool } from "../surface.js";
+
+const VALUE_TYPES = ["text", "integer", "float", "bool", "unix_nanos", "blob"] as const;
+
+/** A literal statement value, checked against its declared type. */
+function literal(
+  type: (typeof VALUE_TYPES)[number],
+  raw: unknown,
+  ctx: z.RefinementCtx,
+): StatementValueDto | undefined {
+  const issue = (message: string) => {
+    ctx.addIssue({ code: "custom", path: ["value", "value"], message });
+    return undefined;
+  };
+  switch (type) {
+    case "text":
+      return typeof raw === "string"
+        ? { type, value: raw }
+        : issue("text takes a string");
+    case "integer":
+      return Number.isSafeInteger(raw)
+        ? { type, value: raw as number }
+        : issue("integer takes a whole number");
+    case "float":
+      return typeof raw === "number"
+        ? { type, value: raw }
+        : issue("float takes a number");
+    case "bool":
+      return typeof raw === "boolean"
+        ? { type, value: raw }
+        : issue("bool takes true or false");
+    case "unix_nanos": {
+      const parsed = unixNanos.safeParse(raw);
+      return parsed.success
+        ? { type, value: parsed.data }
+        : issue(parsed.error.issues[0]?.message ?? "unix_nanos takes an instant");
+    }
+    case "blob":
+      return Array.isArray(raw) &&
+        raw.every(
+          (b) => Number.isInteger(b) && (b as number) >= 0 && (b as number) <= 255,
+        )
+        ? { type, value: raw as number[] }
+        : issue("blob takes an array of bytes 0-255");
+  }
+}
 
 /**
- * A statement's object, in the tagged shape the contract uses on both sides.
- *
- * The id forms differ and the difference is not cosmetic: entity and statement
- * ids are UUIDs, a MEMORY id is a 128-bit decimal string. A memory id written
- * as a UUID looks right and cannot be fed back into `inspect_memory`, `link`
- * or a recall's memory refs.
+ * A statement's object, in the tagged shape the wire uses on both sides.
+ * Entity and statement ids are UUIDs; a MEMORY id is a 128-bit decimal string.
  */
-const statementObject = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("entity"),
-    id: z.string().min(1).describe("Entity id (UUID)."),
-  }),
-  z.object({
-    kind: z.literal("memory"),
-    id: z.string().min(1).describe("Memory id — a 128-bit DECIMAL string, not a UUID."),
-  }),
-  z.object({
-    kind: z.literal("statement"),
-    id: z.string().min(1).describe("Statement id (UUID)."),
-  }),
-  z.object({
-    kind: z.literal("value"),
-    value: z.discriminatedUnion("type", [
-      z.object({ type: z.literal("text"), value: z.string() }),
-      z.object({ type: z.literal("integer"), value: z.number().int() }),
-      z.object({ type: z.literal("float"), value: z.number() }),
-      z.object({ type: z.literal("bool"), value: z.boolean() }),
-      z.object({
-        type: z.literal("unix_nanos"),
-        value: unixNanos.describe("ISO-8601 instant or unix nanoseconds."),
-      }),
-      z.object({
-        type: z.literal("blob"),
-        value: z.array(z.number().int().min(0).max(255)),
-      }),
-    ]),
-  }),
-]);
+const statementObject = z
+  .object({
+    kind: z.enum(["entity", "memory", "statement", "value"]),
+    id: z.string().min(1).optional(),
+    value: z.object({ type: z.enum(VALUE_TYPES), value: z.unknown() }).optional(),
+  })
+  .transform((o, ctx): StatementObjectDto => {
+    if (o.kind !== "value") {
+      if (o.id !== undefined) return { kind: o.kind, id: o.id };
+      ctx.addIssue({ code: "custom", path: ["id"], message: `kind ${o.kind} needs id` });
+      return z.NEVER;
+    }
+    if (o.value === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["value"],
+        message: "kind value needs value",
+      });
+      return z.NEVER;
+    }
+    const value = literal(o.value.type, o.value.value, ctx);
+    return value === undefined ? z.NEVER : { kind: "value", value };
+  })
+  .describe('{kind, id} (memory ids are decimal) or {kind:"value", value:{type, value}}');
+
+const STATEMENT_KINDS = [
+  "fact",
+  "preference",
+  "event",
+  "attribute",
+  "relation",
+  "directive",
+] as const;
+
+const qualifiedName = "`namespace:name`, e.g. `acme:works_at`.";
 
 /** The fields a claim is made of. Shared by create and supersede, because the
  *  supersede body is a whole replacement statement rather than a patch. */
 const statementFields = {
-  kind: z
-    .enum(["fact", "preference", "event", "attribute", "relation", "directive"])
-    .describe("What sort of claim this is."),
-  subject: z.string().min(1).describe("The subject entity id (UUID)."),
-  predicate: z
-    .string()
-    .min(1)
-    .describe(
-      "The predicate, in `namespace:name` form — e.g. `acme:prefers`, not " +
-        "`prefers`. A bare name is rejected. Use whoami to find your namespace " +
-        "and get_schema for what is declared in it.",
-    ),
-  object: statementObject.describe("What the claim is about."),
-  confidence: z.number().min(0).max(1).optional().describe("0..1. Defaults to certain."),
+  kind: z.enum(STATEMENT_KINDS),
+  subject: z.string().min(1).describe("Subject entity id (UUID)."),
+  predicate: z.string().min(1).describe(qualifiedName),
+  object: statementObject,
+  confidence: z.number().min(0).max(1).optional(),
   event_at_unix_nanos: unixNanos
     .optional()
-    .describe(
-      "When the thing HAPPENED — distinct from when the claim is held true. " +
-        "Only set this when `kind` is `event`; other kinds use " +
-        "`valid_from_unix_nanos` / `valid_to_unix_nanos`. ISO-8601 " +
-        "(`2026-03-01T00:00:00Z`) or unix nanoseconds.",
-    ),
+    .describe("When it HAPPENED. Only set this when `kind` is `event`."),
   valid_from_unix_nanos: unixNanos
     .optional()
-    .describe(
-      "When the claim starts being true. ISO-8601 or unix nanoseconds. " +
-        "Omitted = now.",
-    ),
+    .describe("When it starts holding. Omitted = now."),
   valid_to_unix_nanos: unixNanos
     .optional()
-    .describe("When it stops. ISO-8601 or unix nanoseconds. Omitted = still valid."),
-  session_id: z
-    .number()
-    .int()
-    .nonnegative()
-    .optional()
-    .describe("Session to attribute it to."),
+    .describe("When it stops. Omitted = still valid."),
+  session_id: z.number().int().nonnegative().optional(),
 };
 
 /** The fields a typed edge is made of. Shared by create and supersede. */
 const relationFields = {
-  relation_type: z
-    .string()
-    .min(1)
-    .describe(
-      "The relation type, in `namespace:name` form — e.g. `acme:works_at`, not " +
-        "`works_at`. A bare name is rejected. Use whoami to find your namespace " +
-        "and get_schema for what is declared in it.",
-    ),
+  relation_type: z.string().min(1).describe(qualifiedName),
   from_entity: z.string().min(1).describe("Source entity id (UUID)."),
   to_entity: z.string().min(1).describe("Target entity id (UUID)."),
-  confidence: z.number().min(0).max(1).optional().describe("0..1. Defaults to certain."),
-  /*
-   * THE SAME THREE CONCEPTS THE STATEMENT FIELDS ABOVE ALREADY EXPLAIN, and
-   * for a while these three carried no description at all — the relation path
-   * was added later and did not inherit that care. An undescribed field is
-   * not a field an agent leaves alone; it is one it guesses at, and the
-   * guesses here are all silent. A validity window in the wrong epoch stores
-   * cleanly and makes the edge invisible to every time-bounded query.
-   */
+  confidence: z.number().min(0).max(1).optional(),
   valid_from_unix_nanos: unixNanos
     .optional()
-    .describe(
-      "When the edge starts being true IN THE WORLD — object time, not when " +
-        "you are recording it. ISO-8601 (`2026-03-01T00:00:00Z`) or unix " +
-        "nanoseconds. Omitted = now.",
-    ),
+    .describe("When it starts holding. Omitted = now."),
   valid_to_unix_nanos: unixNanos
     .optional()
-    .describe(
-      "When it stops being true in the world. ISO-8601 or unix nanoseconds. " +
-        "Omitted = still valid. Set this to end an edge that is simply over; " +
-        "use supersede_relation when it was REPLACED by a different one.",
-    ),
-  session_id: z
-    .number()
-    .int()
-    .nonnegative()
-    .optional()
-    .describe(
-      "Attribute this edge to a session created with create_session. " +
-        "Grouping only — a session is NOT an isolation boundary, and omitting " +
-        "it files the edge under session 0, the default. Leave it unset unless " +
-        "a caller asked for the write to be attributed.",
-    ),
+    .describe("When it stops. Omitted = still valid."),
+  session_id: z.number().int().nonnegative().optional(),
   evidence: z
     .array(z.string())
     .optional()
-    .describe(
-      "Memory ids this edge rests on (128-bit decimal strings). On a created " +
-        "space this is REQUIRED: 1-8 ids of active memories.",
-    ),
+    .describe("Memory ids it rests on. On a created space REQUIRED: 1-8 active ids."),
   properties: z
     .string()
     .optional()
-    .describe(
-      "Opaque bytes the server stores and never interprets, hex-encoded " +
-        "lowercase — NOT a JSON object. Refused on a created space. There is " +
-        "nothing useful to put here unless you were handed the bytes; omit it.",
-    ),
+    .describe("Opaque lowercase hex bytes, not JSON. Refused on a created space."),
 };
 
 /**
- * Retirement reasons, by name rather than by number.
- *
- * The wire takes a byte and accepts only `1..=4`; `0` is rejected outright, so
- * a tool that defaulted to "unset" would fail every call that did not name a
- * reason. Naming them also stops an agent inventing a code.
+ * Retirement reasons, by name rather than by number. The wire takes a byte in
+ * `1..=4` and refuses `0`.
  */
 const RETIRE_REASON = {
   source_memory_forgotten: 1,
@@ -188,15 +173,21 @@ const retireReason = z
     "schema_invalidation",
     "extractor_retraction",
   ])
-  .optional()
-  .describe("Why it is being retired. Defaults to user_request.");
+  .optional();
 
 function reasonByte(name: keyof typeof RETIRE_REASON | undefined): number {
   return RETIRE_REASON[name ?? "user_request"];
 }
 
-export function registerKnowledgeTools(server: McpServer, backend: BrainBackend): void {
-  server.registerTool(
+const REFUSED_ON_SPACE = "Refused on a created space.";
+
+const followSupersession = z
+  .boolean()
+  .default(true)
+  .describe("false reads this exact version, not the current head.");
+
+export const knowledgeTools: readonly ToolDefinition[] = [
+  defineTool(
     "list_statements",
     {
       annotations: {
@@ -205,85 +196,33 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "List statements",
-      description:
-        "Page through the subject–predicate–object facts extracted from this " +
-        "workspace's memories. Use to audit what Brain believes, not to answer " +
-        "a question.",
+      description: "Page through the facts extracted from memories, for auditing.",
       inputSchema: {
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(1000)
-          .optional()
-          .describe("Page size, 1-1000."),
+        limit: z.number().int().min(1).max(1000).optional(),
         cursor: cursor.optional(),
-        subject: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "Subject entity id (UUID) — every claim about one thing. Resolve " +
-              "the name with `resolve_entity` first.",
-          ),
-        predicate: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "Only claims using this predicate, e.g. `brain:reports_to`. The " +
-              "predicate is in `namespace:name` form — e.g. `acme:reports_to`, " +
-              "not `reports_to`. A bare name is rejected.",
-          ),
-        kind: z
-          .enum(["fact", "preference", "event", "attribute", "relation", "directive"])
-          .optional()
-          .describe("Only claims of this kind."),
-        min_confidence: z
-          .number()
-          .min(0)
-          .max(1)
-          .optional()
-          .describe("Drop claims the extractor was less sure of than this."),
+        subject: z.string().min(1).optional().describe("Subject entity id (UUID)."),
+        predicate: z.string().min(1).optional().describe(qualifiedName),
+        kind: z.enum(STATEMENT_KINDS).optional(),
+        min_confidence: z.number().min(0).max(1).optional(),
         only_current: z
           .boolean()
           .optional()
-          .describe(
-            "Only claims nothing has superseded. Defaults to TRUE — pass " +
-              "false to see the history alongside the current answer.",
-          ),
+          .describe("Default true; false adds superseded history."),
         include_tombstoned: includeTombstoned.optional(),
+        detail,
       },
     },
-    async ({
-      limit,
-      cursor,
-      subject,
-      predicate,
-      kind,
-      min_confidence,
-      only_current,
-      include_tombstoned,
-    }) => {
+    async (backend, { detail, ...filters }) => {
       try {
-        return ok(
-          await backend.listStatements({
-            limit,
-            cursor,
-            subject,
-            predicate,
-            kind,
-            min_confidence,
-            only_current,
-            include_tombstoned,
-          }),
+        return shaped(detail, await backend.listStatements(filters), (v) =>
+          page(v, "statements", statement),
         );
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "get_statement",
     {
       annotations: {
@@ -292,28 +231,26 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Get statement",
-      description: "One statement by id, with the memory it came from.",
+      description: "One statement by id, at its current version.",
       inputSchema: {
-        statement_id: z.string().min(1).describe("The statement id."),
-        follow_supersession: z
-          .boolean()
-          .default(true)
-          .describe(
-            "By default, follow the supersession chain to the current head. " +
-              "Set this to false to read the exact version you named; on that " +
-              "historical read, superseded_by identifies its replacement.",
-          ),
+        statement_id: z.string().min(1),
+        follow_supersession: followSupersession,
+        detail,
       },
     },
-    async ({ statement_id, follow_supersession }) => {
+    async (backend, { statement_id, follow_supersession, detail }) => {
       try {
-        return ok(await backend.getStatement(statement_id, follow_supersession));
+        return shaped(
+          detail,
+          await backend.getStatement(statement_id, follow_supersession),
+          statement,
+        );
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "get_relation",
     {
       annotations: {
@@ -322,28 +259,26 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Get relation",
-      description: "One relation by id, with its endpoints and type.",
+      description: "One relation by id, with its two endpoints.",
       inputSchema: {
-        relation_id: z.string().min(1).describe("The relation id."),
-        follow_supersession: z
-          .boolean()
-          .default(true)
-          .describe(
-            "By default, follow the supersession chain to the current head. " +
-              "Set this to false to read the exact relation version you named; " +
-              "on that historical read, superseded_by identifies its replacement.",
-          ),
+        relation_id: z.string().min(1),
+        follow_supersession: followSupersession,
+        detail,
       },
     },
-    async ({ relation_id, follow_supersession }) => {
+    async (backend, { relation_id, follow_supersession, detail }) => {
       try {
-        return ok(await backend.getRelation(relation_id, follow_supersession));
+        return shaped(
+          detail,
+          await backend.getRelation(relation_id, follow_supersession),
+          relation,
+        );
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "statement_history",
     {
       annotations: {
@@ -352,43 +287,32 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Statement history",
-      description:
-        "The full supersession chain for a claim, oldest to newest. Reach for " +
-        "this when a recall and a statement disagree, or before correcting " +
-        "something: recall ranks by similarity, so a superseded claim can " +
-        "outrank the one that replaced it, and the chain is what tells them " +
-        "apart.",
+      description: "A claim's supersession chain, oldest first.",
       inputSchema: {
         statement_id: z.string().min(1).describe("Any statement in the chain."),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(1000)
-          .optional()
-          .describe("Page size, 1-1000."),
+        limit: z.number().int().min(1).max(1000).optional(),
         cursor: cursor.optional(),
         include_tombstoned: includeTombstoned.optional(),
+        detail,
       },
     },
-    async ({ statement_id, limit, cursor, include_tombstoned }) => {
+    async (backend, { statement_id, limit, cursor, include_tombstoned, detail }) => {
       try {
-        return ok(
-          await backend.statementHistory(statement_id, {
-            limit,
-            cursor,
-            include_tombstoned,
-          }),
-        );
+        const history = await backend.statementHistory(statement_id, {
+          limit,
+          cursor,
+          include_tombstoned,
+        });
+        return shaped(detail, history, (v) => page(v, "items", statement));
       } catch (err) {
         return fail(err);
       }
     },
-  );
+  ),
 
   // --- authoring ---------------------------------------------------------
 
-  server.registerTool(
+  defineTool(
     "create_statement",
     {
       annotations: {
@@ -398,31 +322,23 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Create statement",
       description:
-        "Assert a claim directly, rather than waiting for extraction to infer " +
-        "one. Use when the user states a fact outright. Both temporal fields " +
-        "are worth getting right: event_at is when the thing HAPPENED, " +
-        "valid_from/valid_to are when the claim is held to be true — a meeting " +
-        "held Monday and learned about Tuesday has different values for each. " +
-        "On a space `evidence` is required: `remember` the fact first and cite " +
-        "that memory id.",
+        "Assert a claim directly. `evidence` is required: `remember` the " +
+        "fact first and cite that memory id.",
       inputSchema: {
         ...statementFields,
-        evidence: claimEvidence.describe(
-          "1-8 distinct ids of active memories this claim rests on (128-bit " +
-            "decimal strings). Required on a space.",
-        ),
+        evidence: claimEvidence.describe("1-8 distinct active memory ids."),
         end_user_subject: endUserSubject.optional(),
       },
     },
-    async ({ end_user_subject, ...body }) => {
+    async (backend, { end_user_subject, ...body }) => {
       try {
         return ok(await backend.createStatement(body, end_user_subject));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "supersede_statement",
     {
       annotations: {
@@ -431,32 +347,22 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: false,
       },
       title: "Supersede statement",
-      description:
-        "Replace a claim with a corrected one. BOTH survive, " +
-        'linked, and the new one becomes current, so "what changed and when" ' +
-        'stays answerable. Example: "Priya owns billing" superseded by "Raj ' +
-        'owns billing". Send every field of the replacement; this is not a ' +
-        "patch. " +
-        "Refused on a created space: correct a claim there by storing the " +
-        "corrected fact with `remember` or asserting it with `create_statement`.",
+      description: `Replace a claim with a corrected one, keeping the chain. Send every field: not a patch. ${REFUSED_ON_SPACE}`,
       inputSchema: {
         statement_id: z.string().min(1).describe("The claim being replaced."),
         ...statementFields,
-        evidence: z
-          .array(z.string())
-          .optional()
-          .describe("Memory ids this claim rests on (128-bit decimal strings)."),
+        evidence: z.array(z.string()).optional().describe("Memory ids it rests on."),
       },
     },
-    async ({ statement_id, ...body }) => {
+    async (backend, { statement_id, ...body }) => {
       try {
         return ok(await backend.supersedeStatement(statement_id, body));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "delete_statement",
     {
       annotations: {
@@ -465,19 +371,14 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Delete statement",
-      description:
-        "Soft-tombstone a claim: the row survives for audit and " +
-        "stops being returned. To CORRECT a claim use `supersede_statement` " +
-        "where it is accepted; to destroy the content use `retract_statement`. " +
-        "Refused on a created space: correct a claim there by storing the " +
-        "corrected fact with `remember` or asserting it with `create_statement`.",
+      description: `Tombstone a claim, kept for audit; to correct one, supersede_statement. ${REFUSED_ON_SPACE}`,
       inputSchema: {
-        statement_id: z.string().min(1).describe("The claim to tombstone."),
+        statement_id: z.string().min(1),
         reason: retireReason,
-        message: z.string().optional().describe("A human note kept alongside it."),
+        message: z.string().optional(),
       },
     },
-    async ({ statement_id, reason, message }) => {
+    async (backend, { statement_id, reason, message }) => {
       try {
         return ok(
           await backend.deleteStatement(statement_id, {
@@ -489,8 +390,8 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "retract_statement",
     {
       annotations: {
@@ -499,24 +400,14 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Retract statement",
-      description:
-        "Retract MARKS a claim for physical removal by the reclamation worker; it " +
-        "does not erase anything at call time. That worker is off by default, and " +
-        "when enabled, it waits a thirty-day grace, so the content stays readable through " +
-        "`get_statement` and `list_statements` until it runs — and on most deployments it never runs. " +
-        "Therefore, do NOT use this to remove a leaked secret or satisfy a deletion request: the " +
-        "wire protocol has no immediate-erasure path by design; operator tooling against the store itself is required. " +
-        "Needs a key with the resolve permission. Where they are accepted, prefer `delete_statement` (keeps an " +
-        "audit row) or `supersede_statement` (keeps the chain). " +
-        "Refused on a created space: correct a claim there by storing the " +
-        "corrected fact with `remember` or asserting it with `create_statement`.",
+      description: `Mark a claim for removal by a worker that is off by default and waits 30 days: NOT for erasing a secret. Prefer delete_statement or supersede_statement. ${REFUSED_ON_SPACE}`,
       inputSchema: {
-        statement_id: z.string().min(1).describe("The claim to retract."),
+        statement_id: z.string().min(1),
         reason: retireReason,
-        message: z.string().optional().describe("A human note kept alongside it."),
+        message: z.string().optional(),
       },
     },
-    async ({ statement_id, reason, message }) => {
+    async (backend, { statement_id, reason, message }) => {
       try {
         return ok(
           await backend.retractStatement(statement_id, {
@@ -528,8 +419,8 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "create_relation",
     {
       annotations: {
@@ -539,24 +430,19 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Create relation",
       description:
-        "Assert a typed edge between two entities. The relation type is " +
-        "`namespace:name` — a bare name is rejected — and must already be " +
-        "declared in the schema; check get_schema if a call is refused. On a " +
-        "created space `evidence` must name 1-8 active memory ids (an id that " +
-        "is not active is a 400 on `evidence`, not a 404) and " +
-        "`properties` is refused. For an untyped association between two " +
-        "MEMORIES, use `link` instead.",
+        "Assert a declared typed edge between two entities. On a created " +
+        "space `evidence` must name 1-8 active memory ids. Memories: `link`.",
       inputSchema: { ...relationFields, subject: endUserSubject.optional() },
     },
-    async ({ subject, ...body }) => {
+    async (backend, { subject, ...body }) => {
       try {
         return ok(await backend.createRelation(body, subject));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "supersede_relation",
     {
       annotations: {
@@ -566,25 +452,22 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
       },
       title: "Supersede relation",
       description:
-        "Replace an edge with a corrected one, keeping the chain. " +
-        "Send every field: the replacement is whole, and its properties blob " +
-        "REPLACES the old one rather than merging into it. " +
-        "Refused on a created space, where the graph is written only by " +
-        "extraction, `create_entity` and `create_relation`.",
+        "Replace an edge with a corrected one, keeping the chain. Send every " +
+        "field. Refused on a created space.",
       inputSchema: {
         relation_id: z.string().min(1).describe("The edge being replaced."),
         ...relationFields,
       },
     },
-    async ({ relation_id, ...body }) => {
+    async (backend, { relation_id, ...body }) => {
       try {
         return ok(await backend.supersedeRelation(relation_id, body));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "delete_relation",
     {
       annotations: {
@@ -593,19 +476,14 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         idempotentHint: true,
       },
       title: "Delete relation",
-      description:
-        "Tombstone a typed edge BETWEEN ENTITIES. Traversals stop crossing " +
-        "it; supersede_relation keeps the history instead. To " +
-        "remove an untyped edge between two MEMORIES, use `unlink`. " +
-        "Refused on a created space, where the graph is written only by " +
-        "extraction, `create_entity` and `create_relation`.",
+      description: "Tombstone a typed edge between entities. Refused on a created space.",
       inputSchema: {
-        relation_id: z.string().min(1).describe("The edge to tombstone."),
+        relation_id: z.string().min(1),
         reason: retireReason,
-        message: z.string().optional().describe("A human note kept alongside it."),
+        message: z.string().optional(),
       },
     },
-    async ({ relation_id, reason, message }) => {
+    async (backend, { relation_id, reason, message }) => {
       try {
         return ok(
           await backend.deleteRelation(relation_id, {
@@ -617,5 +495,5 @@ export function registerKnowledgeTools(server: McpServer, backend: BrainBackend)
         return fail(err);
       }
     },
-  );
-}
+  ),
+];

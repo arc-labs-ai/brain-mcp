@@ -230,8 +230,11 @@ describe("brain-mcp → /v1/* contract", () => {
     const bob = await client("brain_bob");
     await alice.callTool({ name: "remember", arguments: { content: "alice's" } });
     await bob.callTool({ name: "remember", arguments: { content: "bob's" } });
+    // Each remember is a near-duplicate recall, then the write.
     expect(captured.map((c) => c.headers.authorization)).toEqual([
       "Bearer brain_alice",
+      "Bearer brain_alice",
+      "Bearer brain_bob",
       "Bearer brain_bob",
     ]);
     await alice.close();

@@ -94,15 +94,10 @@ export const unixNanos = z
 export const cursor = z
   .string()
   .min(1)
-  .describe(
-    "Opaque cursor from a previous page's `next_cursor`. Repeat the SAME " +
-      "filters alongside it — a cursor is bound to the filters that made it.",
-  );
+  .describe("From `next_cursor`, with the same filters.");
 
-/** Tombstone filtering does not surface memories removed by `forget`. */
-export const includeTombstoned = z
-  .boolean()
-  .describe("Does not reveal memories removed by `forget`; default false.");
+/** Include tombstoned rows. Memories removed by `forget` never come back. */
+export const includeTombstoned = z.boolean();
 
 /**
  * The end user a write is filed under, sent as `X-Brain-Subject` for that one
@@ -119,10 +114,7 @@ export const endUserSubject = z
     message: `subject must be at most ${SUBJECT_MAX_BYTES} bytes`,
   })
   .describe(
-    "The end user this write is filed under — a stable id for the person " +
-      'it belongs to (e.g. "niraj"), NOT an entity id. Omitted, the ' +
-      "connection's own subject is used. With no subject at all Brain keeps " +
-      "the text and discards the extracted graph.",
+    'End user it belongs to ("niraj"), not an entity. Default: the connection\'s.',
   );
 
 /**

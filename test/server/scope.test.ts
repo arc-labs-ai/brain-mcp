@@ -63,7 +63,13 @@ beforeAll(async () => {
     });
   });
   backendUrl = `http://127.0.0.1:${await listen(backendServer)}`;
-  const cfg: Config = { backendUrl, port: 0, host: "127.0.0.1", requestTimeoutMs: 2000 };
+  const cfg: Config = {
+    backendUrl,
+    port: 0,
+    host: "127.0.0.1",
+    requestTimeoutMs: 2000,
+    logLevel: "error",
+  };
   appServer = buildApp(cfg).listen(0, "127.0.0.1");
   mcpUrl = `http://127.0.0.1:${await listen(appServer)}/mcp`;
 });
@@ -129,7 +135,9 @@ describe("HTTP mode forwards the caller's space and subject", () => {
       ["list_memories", {}],
       ["create_entity", { entity_type_id: 1, canonical_name: "Priya" }],
     ]);
+    // `remember` recalls its own content first, to find a near duplicate.
     expect(seen.map((r) => r.url)).toEqual([
+      "/v1/recall",
       "/v1/recall",
       "/v1/memories",
       "/v1/memories",
@@ -146,7 +154,7 @@ describe("HTTP mode forwards the caller's space and subject", () => {
       ["recall", { query: "anything" }],
       ["remember", { content: "x" }],
     ]);
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(3);
     for (const r of seen) {
       expect(r.headers["x-brain-space"]).toBeUndefined();
       expect(r.headers["x-brain-subject"]).toBeUndefined();
@@ -165,7 +173,13 @@ describe("HTTP mode forwards the caller's space and subject", () => {
       ["remember", { content: "x", subject: "alice" }],
       ["remember", { content: "y" }],
     ]);
-    expect(seen.map((r) => r.headers["x-brain-subject"])).toEqual(["alice", "niraj"]);
+    // Each write follows its near-duplicate recall, which reads as the connection.
+    expect(seen.map((r) => r.headers["x-brain-subject"])).toEqual([
+      "niraj",
+      "alice",
+      "niraj",
+      "niraj",
+    ]);
   });
 });
 

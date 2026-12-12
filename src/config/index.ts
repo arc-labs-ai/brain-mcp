@@ -39,6 +39,10 @@ export const DEFAULT_BACKEND_URL = "https://api.stg.arc-labs.ai";
 /** A fatal misconfiguration surfaced at startup rather than per request. */
 export class ConfigError extends Error {}
 
+/** Levels of the per-call log, lowest first. */
+export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
 export interface Config {
   /** Base URL of the Brain REST backend — the hosted gateway, or
    *  `http://localhost:8080` for a self-hosted brain-edge. No trailing slash.
@@ -65,6 +69,9 @@ export interface Config {
   host: string;
   /** Per-request timeout to the backend, milliseconds. */
   requestTimeoutMs: number;
+  /** Lowest level the per-call log writes, from `BRAIN_MCP_LOG_LEVEL`
+   *  (`debug`, `info`, `warn`, `error`; default `info`). */
+  logLevel: LogLevel;
 }
 
 function required(name: string): string {
@@ -125,6 +132,13 @@ export function loadConfig(stdio = false): Config {
     );
   }
 
+  const logLevel = optional("BRAIN_MCP_LOG_LEVEL", "info").toLowerCase();
+  if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
+    throw new ConfigError(
+      `BRAIN_MCP_LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}, got ${logLevel}`,
+    );
+  }
+
   rejectOAuth();
 
   return {
@@ -139,6 +153,7 @@ export function loadConfig(stdio = false): Config {
     port,
     host: optional("BRAIN_MCP_HOST", "0.0.0.0"),
     requestTimeoutMs,
+    logLevel: logLevel as LogLevel,
   };
 }
 

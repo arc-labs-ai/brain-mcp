@@ -114,6 +114,7 @@ Liveness: `curl -fsS localhost:3333/healthz`.
 | `BRAIN_MCP_PORT` | no | `3333` | Listen port (HTTP only). |
 | `BRAIN_MCP_HOST` | no | `0.0.0.0` | Bind interface. |
 | `BRAIN_MCP_REQUEST_TIMEOUT_MS` | no | `30000` | Per-request backend timeout. |
+| `BRAIN_MCP_LOG_LEVEL` | no | `info` | Lowest level of the per-call log: one JSON line on stderr per tool call with `tool`, `status` (`ok` or the problem code, plus `http`), `ms` and `result_bytes`; never arguments or the key. Success logs at `debug`; a 429 or 5xx at `warn`; any other failure at `info`. |
 
 ## Container
 
@@ -165,17 +166,25 @@ and `create_relation`: entity updates, renames, merges, unmerges and deletes,
 relation supersedes and deletes, statement supersedes, deletes and retracts,
 `delete_space`, `delete_session` and `encode_vector` are refused with
 `is not supported on an exact space`. Nothing is superseded automatically; to
-correct a fact, `remember` the corrected one, `forget` the memory that states
-the wrong one, and optionally `create_statement` citing the new memory as
-`evidence`. A space that does not exist is created on first use when the key
+correct a fact, `remember` the corrected one with `replaces` naming the memory
+that states the wrong one (it is forgotten once the new one is stored), and
+optionally `create_statement` citing the new memory as `evidence`. A space that does not exist is created on first use when the key
 allows it.
 
 **Memory** — The core loop. Most agents only ever call the first three.
 
+Read tools that return memories, statements, entities or relations answer in a
+brief form: the content, the ids other tools take, when it happened or holds,
+and one relevance score. Pass `detail: "full"` for every stored field and the
+timing receipt. Those tools are `recall`, `list_memories`, `list_statements`,
+`get_statement`, `statement_history`, `get_relation`, `list_entities`,
+`get_entity` and `entity_relations`. No tool result carries the receipt by
+default.
+
 | Tool | Args | What it does |
 |---|---|---|
-| `remember` | `content` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `subject?` names the end user it is filed under. Returns the memory id. |
-| `recall` | `query`, `max_results?` | Retrieve the memories that answer a query, ranked by similarity. An old fact and its correction can both appear. |
+| `remember` | `content`, `replaces?`, `force?` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `subject?` names the end user it is filed under. Returns the memory id. It first recalls its own content: when a stored memory scores 0.9 or more it stores nothing and returns that memory as `existing`. `replaces` stores a correction and forgets the memory it corrects; `force` stores regardless. |
+| `recall` | `query`, `max_results?`, `detail?` | Retrieve the memories that answer a query, ranked by similarity, as `{memory_id, text, at, score}`. An old fact and its correction can both appear. |
 | `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. The second half of correcting a fact, after `remember`ing the corrected one. |
 | `list_memories` | `limit?`, `cursor?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
 | `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |

@@ -298,9 +298,6 @@ describe("brain-mcp server", () => {
             ? "relation_types"
             : "predicate";
       expect(schema.properties?.[field]?.description).toContain("namespace:name");
-      expect(schema.properties?.[field]?.description).toContain(
-        "A bare name is rejected",
-      );
     }
 
     const renameSchema = byName.get("rename_entity")?.inputSchema as {

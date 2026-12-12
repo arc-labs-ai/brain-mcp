@@ -10,9 +10,45 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { BackendError } from "../backend/index.js";
 
-/** Render a successful tool result as pretty JSON text content. */
+/**
+ * Response envelope fields that describe the request rather than the answer:
+ * the per-stage timing receipt and the streaming bookkeeping. An agent acts on
+ * none of them; `detail: "full"` keeps them.
+ */
+const ENVELOPE = new Set(["receipt", "is_final", "cumulative_count"]);
+
+/**
+ * How a tool call ended, as the call log records it: `ok`, or the problem
+ * code (`(none)` when the backend sent none) with its HTTP status.
+ */
+export interface Outcome {
+  status: string;
+  http?: number;
+}
+
+const OUTCOMES = new WeakMap<CallToolResult, Outcome>();
+
+/** The outcome {@link fail} or {@link refuse} recorded; `ok` for anything else. */
+export function outcomeOf(result: CallToolResult): Outcome {
+  return (
+    OUTCOMES.get(result) ?? (result.isError ? { status: "error" } : { status: "ok" })
+  );
+}
+
+/** Render a successful tool result as compact JSON, without the envelope. */
 export function ok(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const body = Object.fromEntries(
+      Object.entries(value).filter(([key]) => !ENVELOPE.has(key)),
+    );
+    return okFull(body);
+  }
+  return okFull(value);
+}
+
+/** Render a successful tool result as compact JSON, exactly as the backend sent it. */
+export function okFull(value: unknown): CallToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
 /**
@@ -446,13 +482,18 @@ function fromStatus(status: number): { retry: Retry; fix: string } {
 export function fail(err: unknown): CallToolResult {
   if (!(err instanceof BackendError)) {
     const message = err instanceof Error ? err.message : String(err);
-    return {
-      content: [{ type: "text", text: `error: ${message}\nretry: ${RETRY_TEXT.once}` }],
-      isError: true,
-    };
+    return recorded(
+      {
+        content: [{ type: "text", text: `error: ${message}\nretry: ${RETRY_TEXT.once}` }],
+        isError: true,
+      },
+      { status: "error" },
+    );
   }
 
   const problem = parseProblem(err.body);
+  const retryAfter = problem?.retryAfter ?? err.retryAfterSecs;
+  if (err.status === 429) return rateLimited(problem, retryAfter);
   const known = problem === undefined ? undefined : PROBLEMS[problem.code];
   const { retry, fix } =
     fromMessage(err.status, problem) ?? known ?? fromStatus(err.status);
@@ -471,8 +512,8 @@ export function fail(err: unknown): CallToolResult {
   // The server's own backoff hint beats our generic wording: an agent that
   // retries a 429 immediately just earns another one.
   const retryLine =
-    retry !== "never" && problem?.retryAfter !== undefined
-      ? `retry: yes — wait ${problem.retryAfter}s; the server asked for that delay specifically`
+    retry !== "never" && retryAfter !== undefined
+      ? `retry: yes — wait ${retryAfter}s; the server asked for that delay specifically`
       : `retry: ${RETRY_TEXT[retry]}`;
 
   const lines = [`error: ${detail}`, codeLine, retryLine, `fix: ${fix}`];
@@ -483,10 +524,43 @@ export function fail(err: unknown): CallToolResult {
     lines.push(`trace_id: ${problem.traceId}`);
   }
 
-  return {
-    content: [{ type: "text", text: lines.join("\n") }],
-    isError: true,
-  };
+  return recorded(
+    { content: [{ type: "text", text: lines.join("\n") }], isError: true },
+    { status: problem?.code ?? "(none)", http: err.status },
+  );
+}
+
+/**
+ * A refusal for request rate. The call did not run, so whatever the agent
+ * says next is said without Brain: it is told to say so to the user rather
+ * than answer as if memory had been consulted.
+ */
+function rateLimited(
+  problem: Problem | undefined,
+  retryAfter: number | undefined,
+): CallToolResult {
+  const lines = [
+    `error: ${problem?.message || "too many requests"}`,
+    `code: ${problem?.code ?? "(none)"} http 429`,
+    retryAfter === undefined
+      ? "retry: yes — after a short delay, not sooner; an early retry is refused again"
+      : `retry: yes — wait ${retryAfter}s; the server asked for that delay specifically`,
+    "memory: UNAVAILABLE — Brain refused this call for request rate, so nothing " +
+      "was read or stored.",
+    "fix: tell the user that memory was unavailable for this step and that this " +
+      "answer does not draw on what Brain knows; do not answer as if memory had " +
+      "been checked. Spread later Brain calls out.",
+  ];
+  if (problem?.traceId !== undefined) lines.push(`trace_id: ${problem.traceId}`);
+  return recorded(
+    { content: [{ type: "text", text: lines.join("\n") }], isError: true },
+    { status: problem?.code ?? "(none)", http: 429 },
+  );
+}
+
+function recorded(result: CallToolResult, outcome: Outcome): CallToolResult {
+  OUTCOMES.set(result, outcome);
+  return result;
 }
 
 /**
@@ -499,17 +573,20 @@ export function fail(err: unknown): CallToolResult {
  * told to retry is an agent in a loop.
  */
 export function refuse(problem: string, fix: string): CallToolResult {
-  return {
-    content: [
-      {
-        type: "text",
-        text: [`error: ${problem}`, `retry: ${RETRY_TEXT.never}`, `fix: ${fix}`].join(
-          "\n",
-        ),
-      },
-    ],
-    isError: true,
-  };
+  return recorded(
+    {
+      content: [
+        {
+          type: "text",
+          text: [`error: ${problem}`, `retry: ${RETRY_TEXT.never}`, `fix: ${fix}`].join(
+            "\n",
+          ),
+        },
+      ],
+      isError: true,
+    },
+    { status: "refused" },
+  );
 }
 
 /** Every code {@link fail} renders specific guidance for. Exported for tests. */
