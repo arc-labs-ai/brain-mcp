@@ -150,14 +150,26 @@ describe("HTTP mode forwards the caller's space and subject", () => {
   });
 
   it("sends neither header when the caller names neither", async () => {
-    await overHttp({}, [
-      ["recall", { query: "anything" }],
-      ["remember", { content: "x" }],
-    ]);
-    expect(seen).toHaveLength(3);
+    await overHttp({}, [["recall", { query: "anything" }]]);
+    expect(seen).toHaveLength(1);
     for (const r of seen) {
       expect(r.headers["x-brain-space"]).toBeUndefined();
       expect(r.headers["x-brain-subject"]).toBeUndefined();
+    }
+  });
+
+  it("refuses remember without a subject before reading or replacing memories", async () => {
+    const client = await inMemory({});
+    try {
+      const result = await client.callTool({
+        name: "remember",
+        arguments: { content: "x", replaces: ["42"] },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("remember requires a subject");
+      expect(seen).toEqual([]);
+    } finally {
+      await client.close();
     }
   });
 

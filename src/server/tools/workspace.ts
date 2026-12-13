@@ -230,15 +230,15 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Drain change events",
       description:
-        "Drain a bounded slice of the change feed plus `last_lsn`; next " +
-        "call from_lsn = last_lsn + 1.",
+        "Drain a bounded slice of this space's change feed, including lifecycle " +
+        "transitions and lagged ranges. Pass `final_cursor` back unchanged as " +
+        "`from_cursor` to resume.",
       inputSchema: {
-        from_lsn: z
-          .number()
-          .int()
-          .nonnegative()
+        from_cursor: z
+          .string()
+          .min(1)
           .optional()
-          .describe("Start AT this lsn (inclusive); omitted starts at the live edge."),
+          .describe("Opaque cursor from a previous drain. Resume after that position."),
         include_history: z.boolean().optional().describe("Replay the log first."),
         max_events: z.number().int().min(1).max(500).optional().describe("Default 50."),
         wait_ms: z
@@ -254,13 +254,13 @@ export const workspaceTools: readonly ToolDefinition[] = [
     },
     async (
       backend,
-      { from_lsn, include_history, max_events, wait_ms, sessions, memories },
+      { from_cursor, include_history, max_events, wait_ms, sessions, memories },
     ) => {
       try {
         return ok(
           await backend.drainEvents(
             {
-              from_lsn,
+              from_cursor,
               include_history,
               sessions,
               memories,

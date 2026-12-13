@@ -1,6 +1,6 @@
 {
-  "source": "../.work/scratchpad/237-zv-client-mcp/edge-http-routes.json",
-  "source_sha256": "3197459599246a88bfa5bffcbc0deb6e3e58ac230beb5abfb51b88f0d2c94b68",
+  "source": "../brain-sdk/contract/http-routes.json",
+  "source_sha256": "92ce268ecc24abe2d35f8b5c05b044acc3f0fda72f91755cd209e725618f7d11",
   "generated_from": 58,
   "routes": [
     {
@@ -334,6 +334,7 @@
     "sessions",
     "sort",
     "source",
+    "speaker",
     "start",
     "statement",
     "strategy",

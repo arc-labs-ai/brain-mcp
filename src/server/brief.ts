@@ -74,6 +74,7 @@ export function memoryHit(value: unknown): Row {
   return present({
     memory_id: m.memory_id,
     text: m.text,
+    speaker: m.speaker,
     at: memoryAt(m),
     similarity: score(m.similarity_score),
     graph: m.graph,
@@ -100,6 +101,13 @@ function recallFacts(hits: readonly unknown[]): string[] | undefined {
 
 export function recallHit(value: unknown, members: readonly unknown[] = [value]): Row {
   const hit = memoryHit(value);
+  hit.exchange = rows(row(value).exchange).map(turn => present({
+    memory_id: turn.memory_id,
+    text: turn.text,
+    at: memoryAt(turn),
+    speaker: turn.speaker,
+    matched: turn.matched,
+  }));
   const facts = recallFacts(members);
   if (facts !== undefined) hit.facts = facts;
   return hit;

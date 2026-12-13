@@ -117,7 +117,7 @@ describe("brain-mcp backend failure modes", () => {
       res.statusCode = 422;
       res.end(JSON.stringify({ code: "validation.failed", detail: "x".repeat(2000) }));
     });
-    const text = await failureText(backend.remember("text"));
+    const text = await failureText(backend.remember("text", { subject: "test-user" }));
     expect(text).toContain("http 422");
     // Bounded, so a huge body cannot flood the agent's context.
     expect(text.length).toBeLessThan(1500);

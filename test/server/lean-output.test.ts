@@ -85,6 +85,14 @@ function gatewayHit(
       ? ["semantic", "lexical", "statement"]
       : ["semantic", "lexical"],
     matched_statements: facts.map(matchedStatement),
+    exchange: [{
+      memory_id: id,
+      text: "The daily standup moved to 9:30.",
+      occurred_at_unix_nanos: null,
+      created_at_unix_nanos: created,
+      speaker: null,
+      matched: true,
+    }],
     salience_initial: 0.5,
     access_count: 0,
     lsn: 125,
@@ -248,7 +256,7 @@ async function connected(
   embeddings?: EmbeddingCache,
 ): Promise<Client> {
   const cfg = { backendUrl: baseUrl, requestTimeoutMs: 5000 } as Config;
-  const backend = new BrainBackend(cfg, "brain_test_key", {}, { embeddings });
+  const backend = new BrainBackend(cfg, "brain_test_key", { subject: "test-user" }, { embeddings });
   const mcp = buildServer(backend, {
     readsLocalEnvironment,
     callLog: new CallLog(logLevel, (line) => logged.push(line)),
@@ -319,6 +327,12 @@ describe("read results are brief by default", () => {
           text: "The daily standup moved to 9:30.",
           at: "2026-12-12T08:00:06Z",
           similarity: 0.5,
+          exchange: [{
+            memory_id: "316912650057928233952118636544",
+            text: "The daily standup moved to 9:30.",
+            at: "2026-12-12T08:00:06Z",
+            matched: true,
+          }],
         },
       ],
     });
@@ -332,7 +346,7 @@ describe("read results are brief by default", () => {
       const { json, text } = await call("recall", { query: "coffee", max_results });
       expect(json.memories[0].facts).toEqual([NEGATED_FACT]);
       expect(json.memories[0]).not.toHaveProperty("matched_statements");
-      expect(Buffer.byteLength(text)).toBeLessThan(200);
+      expect(Buffer.byteLength(text)).toBeLessThan(350);
     },
   );
 
@@ -552,7 +566,7 @@ describe("recall folds hits that state one claim", () => {
       collapsed: [A, C],
       facts: [NEGATED_FACT, shared, variant, fourth],
     });
-    expect(Buffer.byteLength(text)).toBeLessThan(350);
+    expect(Buffer.byteLength(text)).toBeLessThan(500);
   });
 
   it("keeps distinct hits, cuts to max_results and says more exists", async () => {

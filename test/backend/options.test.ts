@@ -103,6 +103,7 @@ function body(): Record<string, unknown> {
 describe("options reach the wire — bodies", () => {
   it("remember carries session and event time", async () => {
     await backend().remember("x", {
+      subject: "test-user",
       session: 4,
       occurred_at_unix_nanos: 1_700_000_000_000,
     });

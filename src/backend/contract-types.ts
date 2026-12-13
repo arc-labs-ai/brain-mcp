@@ -43,7 +43,7 @@ export type ClaimStateDto =
   | "voided"
   | "unknown";
 
-export type CoverageDto = "empty" | "covered" | "behind" | "diverged";
+export type CoverageDto = "empty" | "covered" | "behind" | "diverged" | "unknown";
 
 /** Answers POST /v1/entities. */
 export interface CreateEntityResponseDto {
@@ -72,7 +72,8 @@ export type DropReasonDto =
   | "exclude"
   | "budget"
   | "diversity"
-  | "lane_declined";
+  | "lane_declined"
+  | "unknown";
 
 export type EdgeEndKindDto = "memory" | "entity" | "unknown";
 
@@ -91,7 +92,7 @@ export interface EdgeEventDto {
 
 export type EdgeOriginDto = "explicit" | "auto_derived" | "unknown";
 
-export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force";
+export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
 
 /**
  * Answers:
@@ -195,6 +196,15 @@ export interface EntityTypeDto {
   type_qname: string;
   declared: boolean;
   created_at_unix_nanos: number;
+}
+
+export interface ExchangeMemberDto {
+  memory_id: string;
+  text: string | null;
+  occurred_at_unix_nanos: number | null;
+  created_at_unix_nanos: number;
+  speaker: string | null;
+  matched: boolean;
 }
 
 export interface ExtractorDto {
@@ -430,6 +440,7 @@ export interface MemoryEdgeDto {
 }
 
 export interface MemoryHit {
+  speaker: string | null;
   memory_id: string;
   text: string;
   similarity_score: number;
@@ -446,6 +457,7 @@ export interface MemoryHit {
   edges: RecallEdgeDto[] | null;
   contributing_retrievers: RetrieverNameDto[];
   matched_statements: MatchedStatementDto[];
+  exchange: ExchangeMemberDto[];
   salience_initial: number;
   access_count: number;
   lsn: number;
@@ -534,7 +546,8 @@ export type ProjectorDropCauseDto =
   | "duplicate_memory"
   | "memory_row_missing"
   | "memory_tombstoned"
-  | "out_of_caller_scope";
+  | "out_of_caller_scope"
+  | "unknown";
 
 /** Answers PUT /v1/llm-credential. */
 export interface PutLlmCredentialDto {
@@ -562,7 +575,8 @@ export type ReadStrategyDto =
   | "codes_then_rescore"
   | "resident_hnsw"
   | "shared_hnsw"
-  | "mixed";
+  | "mixed"
+  | "unknown";
 
 /** Answers POST /v1/reason. */
 export interface ReasonResponseDto {
@@ -640,7 +654,7 @@ export interface RecallStatementDto {
 }
 
 export interface RecallTraceAssemblyDto {
-  graph_only_demoted: string[];
+  graph_only: string[];
   statement_sourced: RecallTraceStatementSourceDto[];
   projector_dropped: RecallTraceProjectorDropDto[];
   order_into_resolution: string[];
@@ -653,7 +667,18 @@ export interface RecallTraceCandidateDto {
   score: number;
 }
 
+export interface RecallTraceDiagnosticsDto {
+  lexical_terms: string[];
+  scorer_promotions: RecallTraceScorerPromotionDto[];
+  scores: RecallTraceScoreDto[];
+  graph_seed_ids: string[];
+  graph_peer_ids: string[];
+  graph_truncations: number;
+}
+
 export interface RecallTraceDto {
+  occurrence: RecallTraceOccurrenceDto;
+  diagnostics: RecallTraceDiagnosticsDto;
   retrievers: RecallTraceRetrieverDto[];
   space_reads: RecallTraceSpaceReadDto[];
   filter_chain: RecallTraceFilterChainDto;
@@ -706,6 +731,21 @@ export interface RecallTraceGapDto {
   reason: DropReasonDto | null;
 }
 
+export type RecallTraceOccurrenceCapDto =
+  | "record_seeds"
+  | "peers"
+  | "visited"
+  | "candidates"
+  | "hydration"
+  | "deadline";
+
+export interface RecallTraceOccurrenceDto {
+  seeds: number;
+  admissions: number;
+  visited: number;
+  cap: RecallTraceOccurrenceCapDto | null;
+}
+
 export interface RecallTraceProjectorDropDto {
   item: TraceItemDto;
   cause: ProjectorDropCauseDto;
@@ -731,6 +771,19 @@ export interface RecallTraceRetrieverDto {
   latency_ms: number;
   candidate_count: number;
   candidates: RecallTraceCandidateDto[];
+}
+
+export interface RecallTraceScoreDto {
+  memory_id: string;
+  before_weight: number;
+  after_weight: number | null;
+  rank_before_diversity: number | null;
+  rank_after_diversity: number | null;
+}
+
+export interface RecallTraceScorerPromotionDto {
+  scorer: string;
+  memory_ids: string[];
 }
 
 export interface RecallTraceSpaceReadDto {
@@ -786,7 +839,8 @@ export type ResolutionOutcomeDto =
   | "displaced_empty_no_current_claim"
   | "displaced_empty_not_in_force"
   | "displaced_one_current_claim"
-  | "displaced_multi_valued";
+  | "displaced_multi_valued"
+  | "unknown";
 
 export type ResolutionTierDto =
   | "none"
@@ -812,9 +866,14 @@ export interface RetractStatementResponseDto {
   will_zero_at_unix_nanos: number;
 }
 
-export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement";
+export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement" | "unknown";
 
-export type RetrieverStatusDto = "success" | "skipped" | "timeout" | "failure";
+export type RetrieverStatusDto =
+  | "success"
+  | "skipped"
+  | "timeout"
+  | "failure"
+  | "unknown";
 
 /** Answers DELETE /v1/schema/{kind}/{name}. */
 export interface SchemaDropResponseDto {
@@ -902,7 +961,7 @@ export interface SessionSummaryDto {
   memory_count: number;
 }
 
-export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced";
+export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced" | "unknown";
 
 export interface SpaceCountsDto {
   memories: number;
@@ -1113,9 +1172,9 @@ export interface TraceItemDto {
   id: string;
 }
 
-export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation";
+export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation" | "unknown";
 
-export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout";
+export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout" | "unknown";
 
 export interface TraversalPathDto {
   steps: TraversalStepDto[];

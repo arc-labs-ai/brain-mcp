@@ -31,6 +31,11 @@ interface Captured {
 }
 
 const captured: Captured[] = [];
+const resumeCursor = "resume+generation/initial=9007199254740993";
+const lagCursor = "generation:9007199254740995";
+const failureCursor = "generation:9007199254740997";
+const finalCursor = "resume+generation/final=9007199254740999";
+const terminalFailure = { state: "failed", stage: 3, cause: 2 };
 let server: Server;
 let baseUrl: string;
 
@@ -52,6 +57,23 @@ beforeAll(async () => {
     });
     res.setHeader("content-type", "application/json");
     const path = (req.url ?? "").split("?")[0];
+    if (path === "/v1/subscribe") {
+      res.setHeader("content-type", "text/event-stream");
+      res.end(
+        [
+          `event: lagged\nid: ${lagCursor}\ndata: {"first_missed":"9007199254740994","last_missed":"9007199254740995"}`,
+          `event: lifecycle\nid: ${failureCursor}\ndata: ${JSON.stringify({
+            position: "9007199254740997",
+            write_lsn: "9007199254740993",
+            member: 2,
+            attempt: "1",
+            state: terminalFailure,
+          })}`,
+          `event: closed\ndata: ${JSON.stringify({ final_cursor: finalCursor, reason: "ended" })}`,
+        ].join("\n\n") + "\n\n",
+      );
+      return;
+    }
     if (path === "/v1/schema" && req.method !== "PUT") {
       const response = { namespace: "acme", schema_version: 1 };
       res.end(
@@ -79,7 +101,21 @@ beforeAll(async () => {
           shape: "passages",
           evidence_complete: true,
           memories: [
-            { memory_id: "42", text: "Ada likes dark roast", matched_statements: [] },
+            {
+              memory_id: "42", text: "Ada likes dark roast", speaker: "Ada", matched_statements: [],
+              exchange: [
+                {
+                  memory_id: "41", text: "Which coffee do you like?",
+                  occurred_at_unix_nanos: null, created_at_unix_nanos: 1,
+                  speaker: null, matched: false,
+                },
+                {
+                  memory_id: "42", text: "Ada likes dark roast",
+                  occurred_at_unix_nanos: null, created_at_unix_nanos: 2,
+                  speaker: "Ada", matched: true,
+                },
+              ],
+            },
           ],
         }),
       );
@@ -162,25 +198,64 @@ async function client(credential = "brain_test_key"): Promise<Client> {
 }
 
 describe("brain-mcp → /v1/* contract", () => {
-  it("remember → POST /v1/memories as the caller's credential + {text}", async () => {
+  it("preserves settlement cursors, lag and terminal failure", async () => {
+    captured.length = 0;
+    const c = await client();
+    try {
+      const result = await c.callTool({
+        name: "subscribe_events",
+        arguments: { from_cursor: resumeCursor, max_events: 3, wait_ms: 2000 },
+      });
+      const request = captured.at(-1);
+      expect(request?.method).toBe("GET");
+      const url = new URL(request?.url ?? "", baseUrl);
+      expect(url.pathname).toBe("/v1/subscribe");
+      expect(url.searchParams.get("from_cursor")).toBe(resumeCursor);
+      expect(result.isError).toBeFalsy();
+      const [content] = result.content as Array<{ type: string; text: string }>;
+      expect(content?.type).toBe("text");
+      expect(JSON.parse(content.text)).toEqual({
+        events: [
+          {
+            kind: "lagged",
+            cursor: lagCursor,
+            first_missed: "9007199254740994",
+            last_missed: "9007199254740995",
+          },
+          {
+            kind: "lifecycle",
+            cursor: failureCursor,
+            position: "9007199254740997",
+            write_lsn: "9007199254740993",
+            member: 2,
+            attempt: "1",
+            state: { state: "failed", stage: 3, cause: 2 },
+          },
+        ],
+        final_cursor: finalCursor,
+        truncated: false,
+      });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("remember → POST /v1/memories as the caller's credential and explicit speaker", async () => {
     captured.length = 0;
     const c = await client();
     const res = await c.callTool({
       name: "remember",
-      arguments: { content: "Ada likes dark roast" },
+      arguments: { content: "Ada likes dark roast", speaker: "Ada", subject: "ada" },
     });
     expect(res.isError).toBeFalsy();
     const req = captured.at(-1);
     expect(req?.method).toBe("POST");
     expect(req?.url).toBe("/v1/memories");
     expect(req?.headers.authorization).toBe("Bearer brain_test_key");
-    // The scope headers are deliberately NOT sent. The gateway reads them only
-    // for console JWTs and ignores them for API keys, so sending them alongside
-    // a key was a no-op that read like isolation. Asserted so a well-meaning
-    // re-add has to come past this test.
     expect(req?.headers["x-brain-namespace"]).toBeUndefined();
     expect(req?.headers["x-brain-space"]).toBeUndefined();
-    expect(req?.body).toEqual({ text: "Ada likes dark roast" });
+    expect(req?.headers["x-brain-subject"]).toBe("ada");
+    expect(req?.body).toEqual({ text: "Ada likes dark roast", speaker: "Ada" });
     await c.close();
   });
 
@@ -199,7 +274,11 @@ describe("brain-mcp → /v1/* contract", () => {
     // near-duplicates still fills the requested number of entries.
     expect(req?.body).toEqual({ query: "coffee?", max_results: requested * 2 });
     const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
-    expect(text).toContain("dark roast");
+    expect(JSON.parse(text).memories[0].speaker).toBe("Ada");
+    expect(JSON.parse(text).memories[0].exchange).toEqual([
+      { memory_id: "41", text: "Which coffee do you like?", at: "1970-01-01T00:00:00Z", matched: false },
+      { memory_id: "42", text: "Ada likes dark roast", at: "1970-01-01T00:00:00Z", speaker: "Ada", matched: true },
+    ]);
     await c.close();
   });
 
@@ -252,8 +331,8 @@ describe("brain-mcp → /v1/* contract", () => {
     captured.length = 0;
     const alice = await client("brain_alice");
     const bob = await client("brain_bob");
-    await alice.callTool({ name: "remember", arguments: { content: "alice's" } });
-    await bob.callTool({ name: "remember", arguments: { content: "bob's" } });
+    await alice.callTool({ name: "remember", arguments: { content: "alice's", subject: "alice" } });
+    await bob.callTool({ name: "remember", arguments: { content: "bob's", subject: "bob" } });
     // Each remember is a near-duplicate recall, then the write.
     expect(captured.map((c) => c.headers.authorization)).toEqual([
       "Bearer brain_alice",
@@ -436,7 +515,7 @@ const ROUTES: RouteCase[] = [
   { tool: "plan", args: { start: "x", goal: "x" }, method: "POST", path: "/v1/plan" },
   { tool: "reason", args: { observation: "x" }, method: "POST", path: "/v1/reason" },
   { tool: "recall", args: { query: "x" }, method: "POST", path: "/v1/recall" },
-  { tool: "remember", args: { content: "x" }, method: "POST", path: "/v1/memories" },
+  { tool: "remember", args: { content: "x", subject: "test-user" }, method: "POST", path: "/v1/memories" },
   {
     tool: "rename_entity",
     args: { entity_id: "x", new_canonical_name: "x" },

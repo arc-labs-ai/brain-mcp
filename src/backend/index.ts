@@ -21,7 +21,10 @@
 
 import {
   BrainHttpClient,
+  BrainHttpError,
   type EdgeKind,
+  type LifecycleObligation,
+  type LifecycleState,
   type MemoryKind,
   NO_HTTP_RETRY,
   type Named,
@@ -73,13 +76,61 @@ export interface InspectedMemory extends Omit<MemoryInspectDto, "artifact"> {
   artifact: WithSummarisedVector<StageArtifactDto>;
 }
 
-/**
- * One frame drained from the change feed.
- *
- * `GET /v1/subscribe` is the one route whose response type describes an EVENT
- * rather than a body, so a drain reports a list of them.
- */
-export type DrainedEvent = SubscriptionEventDto;
+type FeedObligation = Omit<LifecycleObligation, "token"> & { token: string };
+
+function feedObligation({ stage, item, token }: LifecycleObligation): FeedObligation {
+  return { stage, item, token: token.toString() };
+}
+
+type FeedState<T = LifecycleState> = T extends LifecycleState
+  ? {
+      [K in keyof T]: T[K] extends LifecycleObligation
+        ? FeedObligation
+        : T[K] extends bigint
+          ? string
+          : T[K];
+    }
+  : never;
+
+function feedState(state: LifecycleState): FeedState {
+  switch (state.state) {
+    case "queued":
+    case "started":
+    case "retrying":
+      return { state: state.state, obligation: feedObligation(state.obligation) };
+    case "completed":
+      return {
+        state: state.state,
+        obligation: feedObligation(state.obligation),
+        count: state.count.toString(),
+      };
+    case "replaced":
+      return {
+        state: state.state,
+        obligation: feedObligation(state.obligation),
+        replacement: feedObligation(state.replacement),
+      };
+    case "accepted":
+    case "repair_started":
+    case "settled":
+    case "failed":
+      return state;
+  }
+}
+
+/** One change, lifecycle transition or missed range from the feed. */
+export type DrainedEvent =
+  | SubscriptionEventDto
+  | {
+      kind: "lifecycle";
+      cursor: string;
+      position: string;
+      write_lsn: string;
+      member: number;
+      attempt: string;
+      state: FeedState;
+    }
+  | { kind: "lagged"; cursor: string; first_missed: string; last_missed: string };
 
 /**
  * The body `POST /v1/statements` and `.../supersede` both take — the supersede
@@ -182,6 +233,8 @@ function summariseArtifact(raw: MemoryInspectDto): InspectedMemory | MemoryInspe
 
 /** `POST /v1/memories` beyond the text. */
 export interface RememberOptions {
+  /** Author of the memory. */
+  speaker?: string;
   /** Session to attribute the write to. */
   session?: number;
   /** When the remembered thing happened, as opposed to when it was stored. */
@@ -189,12 +242,8 @@ export interface RememberOptions {
   /** The end user this write is filed under, sent as `x-brain-subject` in
    *  place of the caller's scope subject.
    *
-   *  Brain seals each subject's entity names under that subject's own data
-   *  key, so a write naming no subject has nothing to record names under:
-   *  Brain keeps the memory, its vector and its keyword terms, and DISCARDS
-   *  the extracted entities, statements and relations. At most 256 bytes,
-   *  sent exactly as given — Brain refuses a longer one rather than
-   *  truncating, because a truncated subject names a different end user.
+   *  A write requires this argument or the caller's scope subject. The
+   *  value is sent exactly as given and may be at most 256 bytes.
    *
    *  A subject partitions data and confers no capability; the credential's
    *  `act_as` grant still bounds what the write may do. */
@@ -355,7 +404,7 @@ export interface SchemaOptions {
 
 /**
  * The space and end user a caller addresses, forwarded as `x-brain-space` and
- * `x-brain-subject`. Both are optional: a space-scoped key needs neither.
+ * `x-brain-subject`. A space-scoped key needs no space header. A subject is required for remember.
  */
 export interface RequestScope {
   /** A space slug or space UUID. */
@@ -556,14 +605,26 @@ export class BrainBackend {
     return subject === undefined ? this.client : this.client.withSubject(subject);
   }
 
+  /** Resolve the end user required by a memory write. */
+  requireRememberSubject(subject?: string): void {
+    const resolved = subject ?? this.scope.subject;
+    if (!resolved) {
+      throw new Error(
+        "remember requires a subject argument, X-Brain-Subject header, or BRAIN_SUBJECT in stdio mode.",
+      );
+    }
+  }
+
   /** Ingest text as a memory in the caller's workspace. */
   async remember(
     content: string,
     opts: RememberOptions = {},
   ): Promise<RouteResponse<"POST /v1/memories">> {
+    this.requireRememberSubject(opts.subject);
     return wire(
       await this.sdk(opts.subject).encode({
         text: content,
+        ...(opts.speaker === undefined ? {} : { speaker: opts.speaker }),
         session: big(opts.session),
         occurredAtUnixNanos: big(opts.occurred_at_unix_nanos),
       }),
@@ -1308,22 +1369,15 @@ export class BrainBackend {
    * Read a BOUNDED slice of the change feed and return it.
    *
    * `GET /v1/subscribe` is Server-Sent Events: it opens and stays open. MCP
-   * tools are request/response, so the stream is drained to a deadline and a
-   * count, then closed, and the last LSN comes back so the next call resumes
-   * where this one stopped. That makes "follow the feed" a loop the AGENT
-   * drives, which is the only shape a request/response tool can honestly
-   * offer — a tool that promised to stream would simply hang.
+   * tools drain it to a deadline or an event limit, then close it. Pass the
+   * returned cursor back unchanged to resume after that position.
    *
-   * Ends at whichever comes first: `maxEvents`, `waitMs`, or the server
-   * closing. Returning early with nothing is a normal outcome, not an error:
-   * a quiet feed has no events to report.
-   * `max_inflight` is deliberately omitted because the drain is bounded by
-   * `maxEvents` and `waitMs` and closes immediately, so there is no slow reader
-   * to pace, and Brain clamps the value anyway.
+   * The drain ends at `maxEvents`, `waitMs`, or server close. Lifecycle
+   * transitions and lag notices each count toward the event limit.
    */
   async drainEvents(
     opts: {
-      from_lsn?: number;
+      from_cursor?: string;
       sessions?: number[];
       kinds?: Named<MemoryKind>[];
       memories?: string[];
@@ -1331,15 +1385,19 @@ export class BrainBackend {
     },
     maxEvents: number,
     waitMs: number,
-  ): Promise<{ events: DrainedEvent[]; last_lsn: number | null; truncated: boolean }> {
+  ): Promise<{
+    events: DrainedEvent[];
+    final_cursor: string | null;
+    truncated: boolean;
+  }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), waitMs);
     const events: DrainedEvent[] = [];
-    let lastLsn: number | null = null;
+    let finalCursor = opts.from_cursor ?? null;
     try {
       const feed = await this.sdk().subscribe(
         {
-          fromLsn: big(opts.from_lsn),
+          fromCursor: opts.from_cursor,
           sessions: opts.sessions?.map((id) => BigInt(id)),
           kinds: opts.kinds,
           memories: opts.memories,
@@ -1349,25 +1407,55 @@ export class BrainBackend {
       );
       try {
         for await (const item of feed) {
-          if (item.kind === "closed") break;
-          if (item.kind !== "event") continue;
-          events.push(toWire(item.event) as DrainedEvent);
+          if (item.kind === "closed") {
+            finalCursor = item.closed.finalCursor;
+            break;
+          }
+          if (item.kind === "receipt") continue;
+          if (item.kind === "lifecycle") {
+            const event = item.event;
+            events.push({
+              kind: "lifecycle",
+              cursor: event.cursor,
+              position: event.position.toString(),
+              write_lsn: event.writeLsn.toString(),
+              member: event.member,
+              attempt: event.attempt.toString(),
+              state: feedState(event.state),
+            });
+            finalCursor = event.cursor;
+          } else if (item.kind === "lagged") {
+            const event = item.event;
+            events.push({
+              kind: "lagged",
+              cursor: event.cursor,
+              first_missed: event.firstMissed.toString(),
+              last_missed: event.lastMissed.toString(),
+            });
+            finalCursor = event.cursor;
+          } else {
+            const event = wire<SubscriptionEventDto>(item.event);
+            if (event.graph?.type === "schema_updated") {
+              schemaUpdatedEvent.parse(event.graph);
+            }
+            events.push(event);
+            finalCursor = feed.lastEventId ?? finalCursor;
+          }
           if (events.length >= maxEvents) break;
         }
       } finally {
-        const id = feed.lastEventId;
-        if (id !== undefined && /^\d+$/.test(id)) lastLsn = Number(id);
         await feed.close();
       }
     } catch (err) {
       // The deadline ending the drain is the drain doing its job.
-      if (!controller.signal.aborted) throw err;
+      const deadline =
+        controller.signal.aborted &&
+        (err === controller.signal.reason ||
+          (err instanceof BrainHttpError && err.code === "aborted"));
+      if (!deadline) throw err;
     } finally {
       clearTimeout(timer);
     }
-    for (const { graph } of events) {
-      if (graph?.type === "schema_updated") schemaUpdatedEvent.parse(graph);
-    }
-    return { events, last_lsn: lastLsn, truncated: events.length >= maxEvents };
+    return { events, final_cursor: finalCursor, truncated: events.length >= maxEvents };
   }
 }

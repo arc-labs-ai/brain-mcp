@@ -189,7 +189,7 @@ export const memoryTools: readonly ToolDefinition[] = [
         "is stored and `existing` names it. To correct, pass the wrong " +
         "memories' ids (with their `collapsed` ids) as `replaces`; they are " +
         "forgotten. If a stored memory already says the correction, nothing " +
-        "new is stored.",
+        "new is stored. Provide subject unless the caller already has a configured subject.",
       inputSchema: {
         content: z
           .string()
@@ -198,6 +198,7 @@ export const memoryTools: readonly ToolDefinition[] = [
           // client sees a transport crash rather than a tool error.
           .max(262_144, "content must be at most 262144 characters (~256 KB)")
           .describe("The text to remember, up to ~256 KB."),
+        speaker: z.string().optional().describe("The author of the memory, if known."),
         replaces: z
           .array(z.string().min(1))
           .min(1)
@@ -217,15 +218,18 @@ export const memoryTools: readonly ToolDefinition[] = [
         occurred_at_unix_nanos: unixNanos
           .optional()
           .describe("When it HAPPENED, if not now. ISO-8601 or unix nanoseconds."),
-        subject: endUserSubject.optional(),
+        subject: endUserSubject
+          .optional()
+          .describe("End user for this write. Required unless the caller has a configured subject."),
       },
     },
     async (
       backend,
-      { content, replaces, force, session, occurred_at_unix_nanos, subject },
+      { content, speaker, replaces, force, session, occurred_at_unix_nanos, subject },
     ) => {
       try {
-        if (force !== true) {
+        backend.requireRememberSubject(subject);
+        if (force !== true && speaker === undefined) {
           const existing = await nearDuplicate(backend, content, replaces ?? []);
           if (existing !== undefined && replaces === undefined) {
             return ok({
@@ -247,6 +251,7 @@ export const memoryTools: readonly ToolDefinition[] = [
           }
         }
         const written = await backend.remember(content, {
+          ...(speaker === undefined ? {} : { speaker }),
           session,
           occurred_at_unix_nanos,
           subject,
@@ -274,7 +279,7 @@ export const memoryTools: readonly ToolDefinition[] = [
       title: "Recall",
       description:
         "Ask a question, get the memories that answer it: `memories` of " +
-        "{memory_id, text, at, similarity}, best first by Brain's ranking, " +
+        "{memory_id, text, speaker?, at, similarity}, best first by Brain's ranking, " +
         "which weighs more than `similarity`. An old fact and its correction " +
         "can both appear: prefer what the user stated over what an agent " +
         "recorded, and ask when unclear. Hits stating one claim are folded " +

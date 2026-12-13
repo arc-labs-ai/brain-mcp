@@ -130,7 +130,7 @@ describe("descriptions and defaults match the wire contract", () => {
     const tools = await listTools();
     const recall = tools.find((tool) => tool.name === "recall");
     const description = recall?.description ?? "";
-    expect(description).toContain("{memory_id, text, at, similarity}");
+    expect(description).toContain("{memory_id, text, speaker?, at, similarity}");
     expect(description).toContain("evidence_complete");
     expect(description).not.toContain("answer_kind");
     // A cell-shaped answer needs a declared (subject, predicate), which the
@@ -245,9 +245,11 @@ describe("descriptions and defaults match the wire contract", () => {
     expect(property("drop_schema_type", "name").description).toContain("`prefers`");
     expect(property("drop_schema_type", "name").description).toContain("acme:prefers");
     expect(property("drop_schema_type", "name").description).toContain("dropped: false");
-    expect(property("subscribe_events", "from_lsn").description).toContain("AT this");
-    expect(property("subscribe_events", "from_lsn").description).not.toContain(
-      "Resume after",
+    expect(property("subscribe_events", "from_cursor").description).toContain(
+      "Opaque cursor",
+    );
+    expect(property("subscribe_events", "from_cursor").description).toContain(
+      "Resume after that position",
     );
     expect(property("graph", "limit").description).not.toContain("Page size");
     expect(property("traverse_entity", "include_superseded").description).toContain(

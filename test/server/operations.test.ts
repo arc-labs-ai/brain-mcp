@@ -100,7 +100,7 @@ const KEY_ENV = "BRAIN_MCP_TEST_PROVIDER_KEY";
 process.env[KEY_ENV] = "sk-test-not-a-real-key";
 
 const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
-  ["remember", { content: "Ada likes dark roast" }],
+  ["remember", { content: "Ada likes dark roast", subject: "test-user" }],
   ["recall", { query: "what does Ada like?" }],
   ["forget", { memory_id: "m-1" }],
   ["list_memories", {}],
