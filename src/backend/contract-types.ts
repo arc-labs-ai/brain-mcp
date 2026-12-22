@@ -416,12 +416,6 @@ export interface LlmCredentialDto {
   created_at_unix_nanos: number;
 }
 
-export interface MatchedStatementDto {
-  text: string;
-  subject: string;
-  event_at_unix_nanos: number | null;
-}
-
 /** Answers POST /v1/procedural/materialize. */
 export interface MaterializeProceduralResponseDto {
   system_block: string;
@@ -447,19 +441,17 @@ export interface MemoryHit {
   fused_score: number;
   rerank_score: number | null;
   confidence: number;
-  salience: number;
+  salience_now: number;
   kind: MemoryKindDto;
   created_at_unix_nanos: number;
   graph?: RecallGraphDto;
   space_id: string | null;
   session_id: number;
-  last_accessed_at_unix_nanos: number;
   edges: RecallEdgeDto[] | null;
   contributing_retrievers: RetrieverNameDto[];
-  matched_statements: MatchedStatementDto[];
+  claims: RecallHitClaimDto[];
   exchange: ExchangeMemberDto[];
   salience_initial: number;
-  access_count: number;
   lsn: number;
   flags: number;
   consolidated_at_unix_nanos: number | null;
@@ -514,6 +506,18 @@ export interface MergeEntityResponseDto {
   grace_period_seconds: number;
 }
 
+export type Modality =
+  | "actual"
+  | "possible"
+  | "expected"
+  | "intended"
+  | "scheduled"
+  | "desired"
+  | "required"
+  | "permitted"
+  | "counterfactual"
+  | "recommended";
+
 export interface PermissionsDto {
   can_encode: boolean;
   can_recall: boolean;
@@ -539,6 +543,8 @@ export interface PlanStepDto {
   confidence: number;
   estimated_distance_to_goal: number;
 }
+
+export type Polarity = "positive" | "negative";
 
 export type ProjectorDropCauseDto =
   | "not_memory_backed"
@@ -602,6 +608,32 @@ export interface RecallClaimDto {
   evidence: string[];
 }
 
+export type RecallClaimCurrencyDto = "current" | "ended" | "superseded" | "contested";
+
+export type RecallClaimKindDto = "event" | "state";
+
+export type RecallClaimRelationDto =
+  | { class: "holding"; label: string }
+  | { class: "property"; label: string; cardinality: RecallPropertyCardinalityDto }
+  | { class: "sense"; label: string }
+  | { class: "declared"; label: string };
+
+export interface RecallClaimSourceDto {
+  memory_id: string;
+  session_ordinal: number | null;
+}
+
+export interface RecallClaimSourcesDto {
+  count: number;
+  first: RecallClaimSourceDto[];
+}
+
+export type RecallClaimValueDto =
+  | { type: "entity"; entity: RecallEntityRefDto; classes: string[] }
+  | { type: "literal"; text: string }
+  | { type: "quantity"; value: string; high: string | null; unit: string | null }
+  | { type: "time"; stated: string };
+
 export interface RecallEdgeDto {
   target: string;
   kind: string;
@@ -614,11 +646,59 @@ export interface RecallEntityDto {
   type_qname: string;
 }
 
+export interface RecallEntityRefDto {
+  id: string;
+  name: string | null;
+  kind: string | null;
+}
+
+export interface RecallFacetDto {
+  holder: RecallEntityRefDto;
+  key: RecallFacetKeyDto;
+  members: RecallFacetMemberDto[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface RecallFacetKeyDto {
+  label: string;
+  kind: RecallFacetKeyKindDto;
+}
+
+export type RecallFacetKeyKindDto = "relation" | "class" | "holds";
+
+export interface RecallFacetMemberDto {
+  claim: RecallHitClaimDto;
+  occurrences: RecallFacetOccurrenceDto[];
+}
+
+export interface RecallFacetOccurrenceDto {
+  memory_id: string;
+  session_ordinal: number | null;
+  at_unix_nanos: number;
+  quote: string | null;
+}
+
 export interface RecallGraphDto {
   entities: RecallEntityDto[];
   statements: RecallStatementDto[];
   relations: RecallRelationDto[];
 }
+
+export interface RecallHitClaimDto {
+  holder: RecallEntityRefDto | null;
+  subject_text: string;
+  relation: RecallClaimRelationDto;
+  value: RecallClaimValueDto;
+  polarity: Polarity;
+  modality: Modality;
+  kind: RecallClaimKindDto;
+  event_at_unix_nanos: number | null;
+  currency: RecallClaimCurrencyDto;
+  sources: RecallClaimSourcesDto;
+}
+
+export type RecallPropertyCardinalityDto = "one" | "many";
 
 export interface RecallRelationDto {
   from_name: string | null;
@@ -636,6 +716,7 @@ export interface RecallResponseDto {
   emptied_by_state?: ClaimStateDto;
   cell?: RecallCellDto;
   claims: RecallClaimDto[];
+  facets: RecallFacetDto[];
   claims_next_cursor?: string;
   is_final: boolean;
   cumulative_count: number;
@@ -674,6 +755,7 @@ export interface RecallTraceDiagnosticsDto {
   graph_seed_ids: string[];
   graph_peer_ids: string[];
   graph_truncations: number;
+  omitted_evidence: RecallTraceEvidencePartDto[];
 }
 
 export interface RecallTraceDto {
@@ -689,6 +771,8 @@ export interface RecallTraceDto {
   resolution: RecallTraceResolutionDto;
   embed: RecallTraceEmbedDto;
 }
+
+export type RecallTraceEvidencePartDto = "claims" | "facets";
 
 export interface RecallTraceEmbedDto {
   cue_latency_ms: number;

@@ -11,7 +11,10 @@ import { type Server, createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { MatchedStatementDto } from "../../src/backend/contract-types.js";
+import type {
+  RecallFacetDto,
+  RecallHitClaimDto,
+} from "../../src/backend/contract-types.js";
 import { BrainBackend, EmbeddingCache } from "../../src/backend/index.js";
 import type { Config, LogLevel } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
@@ -28,8 +31,15 @@ const seen: Seen[] = [];
 let topScore = 0.5;
 /** When set, the fake recall returns these hits, in this order, instead. */
 let hits:
-  | Array<{ id: string; similarity: number; created?: number; facts?: string[] }>
+  | Array<{
+      id: string;
+      similarity: number;
+      created?: number;
+      claims?: RecallHitClaimDto[];
+    }>
   | undefined;
+/** When set, the fake recall answers with these facets. */
+let facets: RecallFacetDto[] = [];
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
 /** When true, the fake gateway refuses every forget as not found. */
@@ -54,18 +64,39 @@ const RECEIPT = {
 };
 
 const HIT_ID = "316912650057928233952118636544";
-const NEGATED_FACT = "Ana does not like coffee";
+const ANA = { id: "e-ana", name: "Ana", kind: "person" };
 
-function matchedStatement(text: string): MatchedStatementDto {
-  return { text, subject: "Ana", event_at_unix_nanos: null };
+/** A claim as brain-edge sends it, held by Ana unless `holder` says otherwise. */
+function claim(
+  label: string,
+  value: RecallHitClaimDto["value"],
+  overrides: Partial<RecallHitClaimDto> = {},
+): RecallHitClaimDto {
+  return {
+    holder: ANA,
+    subject_text: "Ana",
+    relation: { class: "sense", label },
+    value,
+    polarity: "positive",
+    modality: "actual",
+    kind: "state",
+    event_at_unix_nanos: null,
+    currency: "current",
+    sources: { count: 1, first: [{ memory_id: HIT_ID, session_ordinal: 0 }] },
+    ...overrides,
+  };
 }
+
+const literal = (text: string) => ({ type: "literal" as const, text });
+const NEGATED_CLAIM = claim("like", literal("coffee"), { polarity: "negative" });
+const NEGATED_LINE = "Ana · not like · coffee";
 
 /** A hit as the gateway sends it: the content plus scoring and log internals. */
 function gatewayHit(
   score: number,
   id = HIT_ID,
   created = 1797062406000000000,
-  facts: string[] = [],
+  claims: RecallHitClaimDto[] = [],
 ) {
   return {
     memory_id: id,
@@ -74,28 +105,30 @@ function gatewayHit(
     fused_score: 0.047630902,
     rerank_score: null,
     confidence: score,
-    salience: 0.49999535,
-    kind: 0,
+    salience_now: 0.49999535,
+    kind: "episodic",
+    ingested_at: String(created),
     created_at_unix_nanos: created,
     space_id: "3841e011-7d05-5800-91fa-36ba136c1db6",
-    session_id: 0,
-    last_accessed_at_unix_nanos: 1797062406000000000,
+    session_id: "0",
     edges: null,
-    contributing_retrievers: facts.length
+    contributing_retrievers: claims.length
       ? ["semantic", "lexical", "statement"]
       : ["semantic", "lexical"],
-    matched_statements: facts.map(matchedStatement),
-    exchange: [{
-      memory_id: id,
-      text: "The daily standup moved to 9:30.",
-      occurred_at_unix_nanos: null,
-      created_at_unix_nanos: created,
-      speaker: null,
-      matched: true,
-    }],
+    claims,
+    exchange: [
+      {
+        memory_id: id,
+        text: "The daily standup moved to 9:30.",
+        occurred_at_unix_nanos: null,
+        created_at_unix_nanos: created,
+        ingested_at: String(created),
+        speaker: null,
+        matched: true,
+      },
+    ],
     salience_initial: 0.5,
-    access_count: 0,
-    lsn: 125,
+    lsn: "125",
     flags: 1,
     consolidated_at_unix_nanos: null,
     occurred_at_unix_nanos: null,
@@ -109,14 +142,17 @@ function reply(method: string, url: string): unknown {
     return {
       shape: "passages",
       evidence_complete: true,
-      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created, h.facts)) ?? [
+      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created, h.claims)) ?? [
         gatewayHit(topScore),
       ],
       shape_disposition: 0,
       claims: [],
+      facets,
       claims_next_cursor: [],
       is_final: true,
       cumulative_count: 1,
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
       receipt: RECEIPT,
     };
   }
@@ -164,7 +200,13 @@ function reply(method: string, url: string): unknown {
     };
   }
   if (method === "POST" && url === "/v1/memories") {
-    return { memory_id: "77", was_deduplicated: false, salience: 0.5, receipt: RECEIPT };
+    return {
+      memory_id: "77",
+      was_deduplicated: false,
+      salience: 0.5,
+      ingested_at: "1797062406000000000",
+      receipt: RECEIPT,
+    };
   }
   return { memory_id: "41", tombstoned: true, receipt: RECEIPT };
 }
@@ -243,6 +285,7 @@ beforeEach(() => {
   seen.length = 0;
   topScore = 0.5;
   hits = undefined;
+  facets = [];
   forgetFails = false;
   vectors = {};
   inspectRefused = undefined;
@@ -256,7 +299,12 @@ async function connected(
   embeddings?: EmbeddingCache,
 ): Promise<Client> {
   const cfg = { backendUrl: baseUrl, requestTimeoutMs: 5000 } as Config;
-  const backend = new BrainBackend(cfg, "brain_test_key", { subject: "test-user" }, { embeddings });
+  const backend = new BrainBackend(
+    cfg,
+    "brain_test_key",
+    { subject: "test-user" },
+    { embeddings },
+  );
   const mcp = buildServer(backend, {
     readsLocalEnvironment,
     callLog: new CallLog(logLevel, (line) => logged.push(line)),
@@ -277,6 +325,7 @@ async function call(
   const result = await client.callTool({ name, arguments: args });
   await client.close();
   const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
+  if (result.isError) console.log("CALLERR", text);
   return {
     isError: result.isError === true,
     text,
@@ -304,7 +353,7 @@ describe("the tools/list listing", () => {
     const { tools } = await client.listTools();
     await client.close();
     expect(tools.find((tool) => tool.name === "recall")?.description).toContain(
-      "`facts`",
+      "`claims`",
     );
     // 81 KB before the listing was cut; every byte is paid on every turn.
     expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(40_000);
@@ -318,7 +367,7 @@ describe("the tools/list listing", () => {
 });
 
 describe("read results are brief by default", () => {
-  it("recall omits facts when no statements matched", async () => {
+  it("recall omits claims when no hit carries one", async () => {
     const { json, text } = await call("recall", { query: "when is the standup" });
     expect(json).toEqual({
       memories: [
@@ -327,12 +376,14 @@ describe("read results are brief by default", () => {
           text: "The daily standup moved to 9:30.",
           at: "2026-12-12T08:00:06Z",
           similarity: 0.5,
-          exchange: [{
-            memory_id: "316912650057928233952118636544",
-            text: "The daily standup moved to 9:30.",
-            at: "2026-12-12T08:00:06Z",
-            matched: true,
-          }],
+          exchange: [
+            {
+              memory_id: "316912650057928233952118636544",
+              text: "The daily standup moved to 9:30.",
+              at: "2026-12-12T08:00:06Z",
+              matched: true,
+            },
+          ],
         },
       ],
     });
@@ -340,28 +391,114 @@ describe("read results are brief by default", () => {
   });
 
   it.each([10, 21])(
-    "recall projects singleton facts within the byte budget (max_results %i)",
+    "recall projects a hit's claims as lines within the byte budget (max_results %i)",
     async (max_results) => {
-      hits = [{ id: HIT_ID, similarity: 0.5, facts: [NEGATED_FACT] }];
+      hits = [{ id: HIT_ID, similarity: 0.5, claims: [NEGATED_CLAIM] }];
       const { json, text } = await call("recall", { query: "coffee", max_results });
-      expect(json.memories[0].facts).toEqual([NEGATED_FACT]);
-      expect(json.memories[0]).not.toHaveProperty("matched_statements");
+      expect(json.memories[0].claims).toEqual([NEGATED_LINE]);
       expect(Buffer.byteLength(text)).toBeLessThan(350);
     },
   );
 
+  it("recall spells each claim value type and the qualifiers a claim is not plain without", async () => {
+    const dog = { id: "e-rex", name: "Rex", kind: null };
+    hits = [
+      {
+        id: HIT_ID,
+        similarity: 0.5,
+        claims: [
+          claim(
+            "has",
+            { type: "entity", entity: dog, classes: ["dog"] },
+            {
+              relation: { class: "holding", label: "has" },
+            },
+          ),
+          claim(
+            "ran",
+            { type: "quantity", value: "5", high: "10", unit: "km" },
+            {
+              modality: "intended",
+              event_at_unix_nanos: 1797062406000000000,
+            },
+          ),
+          claim(
+            "moved",
+            { type: "time", stated: "2025-03" },
+            {
+              holder: null,
+              subject_text: "the team",
+              currency: "ended",
+            },
+          ),
+          claim(
+            "weighs",
+            { type: "quantity", value: "12", high: null, unit: null },
+            {
+              relation: { class: "property", label: "weighs", cardinality: "one" },
+              currency: "superseded",
+            },
+          ),
+        ],
+      },
+    ];
+    const { json } = await call("recall", { query: "Ana" });
+    expect(json.memories[0].claims).toEqual([
+      "Ana · has · Rex",
+      "Ana · ran · 5–10 km [intended, 2026-12-12]",
+      "the team · moved · 2025-03 [ended]",
+      "Ana · weighs · 12 [superseded]",
+    ]);
+  });
+
+  it("recall lists facets by holder and key, with total only when cut", async () => {
+    const occurrence = {
+      memory_id: HIT_ID,
+      session_ordinal: 0,
+      at_unix_nanos: 1,
+      quote: null,
+    };
+    facets = [
+      {
+        holder: ANA,
+        key: { label: "visited", kind: "relation" },
+        members: [
+          { claim: claim("visited", literal("Lisbon")), occurrences: [occurrence] },
+          {
+            claim: claim("visited", literal("Porto"), { polarity: "negative" }),
+            occurrences: [occurrence],
+          },
+        ],
+        total: 9,
+        truncated: true,
+      },
+      {
+        holder: { id: "e-x", name: null, kind: null },
+        key: { label: "pet", kind: "class" },
+        members: [{ claim: claim("has", literal("a cat")), occurrences: [occurrence] }],
+        total: 1,
+        truncated: false,
+      },
+    ];
+    const { json } = await call("recall", { query: "where has Ana been" });
+    expect(json.facets).toEqual([
+      { holder: "Ana", key: "visited", members: ["Lisbon", "not Porto"], total: 9 },
+      { holder: "e-x", key: "pet", members: ["a cat"] },
+    ]);
+  });
+
   it('recall with detail: "full" returns the backend body unchanged', async () => {
-    hits = [{ id: HIT_ID, similarity: 0.5, facts: [NEGATED_FACT] }];
+    hits = [{ id: HIT_ID, similarity: 0.5, claims: [NEGATED_CLAIM] }];
     const { json } = await call("recall", { query: "q", detail: "full" });
     expect(json.receipt).toEqual({ ...RECEIPT, provider_usage: [] });
     expect(json.memories[0].lsn).toBe(125);
-    expect(json.memories[0].matched_statements).toEqual([matchedStatement(NEGATED_FACT)]);
+    expect(json.memories[0].claims).toEqual([NEGATED_CLAIM]);
     expect(json.memories[0].contributing_retrievers).toEqual([
       "semantic",
       "lexical",
       "statement",
     ]);
-    expect(json.memories[0]).not.toHaveProperty("facts");
+    expect(json.facets).toEqual([]);
   });
 
   it("list_statements drops extractor bookkeeping and unset instants", async () => {
@@ -544,18 +681,18 @@ describe("recall folds hits that state one claim", () => {
     expect(json.memories[0].collapsed).toEqual([A]);
   });
 
-  it("folds the first four distinct fact texts in retained-first encounter order", async () => {
-    const variant = "Ana does not like Coffee";
-    const shared = "Ana attends standup";
-    const fourth = "Ana works remotely";
+  it("folds the first four distinct claim lines in retained-first encounter order", async () => {
+    const variant = claim("like", literal("Coffee"), { polarity: "negative" });
+    const shared = claim("attends", literal("standup"));
+    const fourth = claim("works", literal("remotely"));
     hits = [
-      { id: A, similarity: 0.8, created: 100, facts: [NEGATED_FACT, variant] },
-      { id: B, similarity: 0.7, created: 200, facts: [NEGATED_FACT, shared] },
+      { id: A, similarity: 0.8, created: 100, claims: [NEGATED_CLAIM, variant] },
+      { id: B, similarity: 0.7, created: 200, claims: [NEGATED_CLAIM, shared] },
       {
         id: C,
         similarity: 0.6,
         created: 150,
-        facts: [shared, fourth, "Ana works Fridays"],
+        claims: [shared, fourth, claim("works", literal("Fridays"))],
       },
     ];
     vectors = { [A]: [1, 0], [B]: [1, 0], [C]: [1, 0] };
@@ -564,7 +701,12 @@ describe("recall folds hits that state one claim", () => {
     expect(json.memories[0]).toMatchObject({
       memory_id: B,
       collapsed: [A, C],
-      facts: [NEGATED_FACT, shared, variant, fourth],
+      claims: [
+        NEGATED_LINE,
+        "Ana · attends · standup",
+        "Ana · not like · Coffee",
+        "Ana · works · remotely",
+      ],
     });
     expect(Buffer.byteLength(text)).toBeLessThan(500);
   });

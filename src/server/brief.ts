@@ -81,36 +81,118 @@ export function memoryHit(value: unknown): Row {
   });
 }
 
-const MAX_RECALL_FACTS = 4;
+const MAX_RECALL_CLAIMS = 4;
 
-/** Distinct matched statement texts, in retained-hit and statement order. */
-function recallFacts(hits: readonly unknown[]): string[] | undefined {
-  const facts = new Set<string>();
+/** An entity by its name, else its id. */
+function entityName(value: unknown): string | undefined {
+  const e = row(value);
+  const name = typeof e.name === "string" ? e.name : e.id;
+  return typeof name === "string" ? name : undefined;
+}
+
+/** A claim value as text: an entity's name, a literal, a quantity range with its unit, a stated time. */
+function claimValue(value: unknown): string | undefined {
+  const v = row(value);
+  switch (v.type) {
+    case "entity":
+      return entityName(v.entity);
+    case "literal":
+      return typeof v.text === "string" ? v.text : undefined;
+    case "quantity": {
+      if (typeof v.value !== "string") return undefined;
+      const amount = typeof v.high === "string" ? `${v.value}–${v.high}` : v.value;
+      return typeof v.unit === "string" ? `${amount} ${v.unit}` : amount;
+    }
+    case "time":
+      return typeof v.stated === "string" ? v.stated : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The qualifiers a claim is not plain without, in brackets: a modality other
+ * than actual, a currency other than current, and the event day.
+ */
+function claimQualifiers(c: Row): string {
+  const day = isoFromNanos(c.event_at_unix_nanos)?.slice(0, 10);
+  const marks = [
+    c.modality !== "actual" && typeof c.modality === "string" ? c.modality : undefined,
+    c.currency !== "current" && typeof c.currency === "string" ? c.currency : undefined,
+    day,
+  ].filter((mark): mark is string => mark !== undefined);
+  return marks.length > 0 ? ` [${marks.join(", ")}]` : "";
+}
+
+/**
+ * One claim as a line: `holder · relation · value`, the relation prefixed
+ * `not` when the source denies it, then its qualifiers. Undefined when the
+ * claim carries no readable relation or value.
+ */
+function claimLine(value: unknown): string | undefined {
+  const c = row(value);
+  const label = row(c.relation).label;
+  const stated = claimValue(c.value);
+  if (typeof label !== "string" || stated === undefined) return undefined;
+  const holder =
+    entityName(c.holder) ?? (typeof c.subject_text === "string" ? c.subject_text : "?");
+  const relation = c.polarity === "negative" ? `not ${label}` : label;
+  return `${holder} · ${relation} · ${stated}${claimQualifiers(c)}`;
+}
+
+/** Distinct claim lines, in retained-hit and claim order, at most four. */
+function recallClaims(hits: readonly unknown[]): string[] | undefined {
+  const claims = new Set<string>();
   for (const hit of hits) {
-    const statements = row(hit).matched_statements;
-    if (!Array.isArray(statements)) continue;
-    for (const statement of statements) {
-      const { text } = row(statement);
-      if (typeof text !== "string") continue;
-      facts.add(text);
-      if (facts.size === MAX_RECALL_FACTS) return [...facts];
+    for (const claim of rows(row(hit).claims)) {
+      const line = claimLine(claim);
+      if (line === undefined) continue;
+      claims.add(line);
+      if (claims.size === MAX_RECALL_CLAIMS) return [...claims];
     }
   }
-  return facts.size > 0 ? [...facts] : undefined;
+  return claims.size > 0 ? [...claims] : undefined;
 }
 
 export function recallHit(value: unknown, members: readonly unknown[] = [value]): Row {
   const hit = memoryHit(value);
-  hit.exchange = rows(row(value).exchange).map(turn => present({
-    memory_id: turn.memory_id,
-    text: turn.text,
-    at: memoryAt(turn),
-    speaker: turn.speaker,
-    matched: turn.matched,
-  }));
-  const facts = recallFacts(members);
-  if (facts !== undefined) hit.facts = facts;
+  hit.exchange = rows(row(value).exchange).map((turn) =>
+    present({
+      memory_id: turn.memory_id,
+      text: turn.text,
+      at: memoryAt(turn),
+      speaker: turn.speaker,
+      matched: turn.matched,
+    }),
+  );
+  const claims = recallClaims(members);
+  if (claims !== undefined) hit.claims = claims;
   return hit;
+}
+
+/** A facet member as text: its value, `not` when denied, then its qualifiers. */
+function facetMember(value: unknown): string | undefined {
+  const c = row(row(value).claim);
+  const stated = claimValue(c.value);
+  if (stated === undefined) return undefined;
+  const denied = c.polarity === "negative" ? "not " : "";
+  return `${denied}${stated}${claimQualifiers(c)}`;
+}
+
+/**
+ * One facet: who holds it, under what key, and its members' values; `total`
+ * only when the server listed fewer members than it holds.
+ */
+function facet(value: unknown): Row {
+  const f = row(value);
+  return present({
+    holder: entityName(f.holder),
+    key: row(f.key).label,
+    members: rows(f.members)
+      .map(facetMember)
+      .filter((m): m is string => m !== undefined),
+    total: f.truncated === true ? f.total : undefined,
+  });
 }
 
 /** One listed memory: id, text, when. */
@@ -178,15 +260,17 @@ export function relation(value: unknown): Row {
 
 /**
  * A recall answer: the hits, plus `evidence_complete` only when it is false
- * (the one case an agent acts on), and claims or a trace when present.
+ * (the one case an agent acts on), and claims, facets or a trace when present.
  */
 export function recallAnswer(value: unknown, memories?: Row[]): Row {
   const r = row(value);
   const claims = Array.isArray(r.claims) && r.claims.length > 0 ? r.claims : undefined;
+  const facets = rows(r.facets).map(facet);
   return present({
     memories: memories ?? rows(r.memories).map((hit) => recallHit(hit)),
     evidence_complete: r.evidence_complete === false ? false : undefined,
     claims,
+    facets: facets.length > 0 ? facets : undefined,
     trace: r.trace,
   });
 }

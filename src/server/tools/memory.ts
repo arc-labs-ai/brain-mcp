@@ -220,7 +220,9 @@ export const memoryTools: readonly ToolDefinition[] = [
           .describe("When it HAPPENED, if not now. ISO-8601 or unix nanoseconds."),
         subject: endUserSubject
           .optional()
-          .describe("End user for this write. Required unless the caller has a configured subject."),
+          .describe(
+            "End user for this write. Required unless the caller has a configured subject.",
+          ),
       },
     },
     async (
@@ -284,7 +286,9 @@ export const memoryTools: readonly ToolDefinition[] = [
         "can both appear: prefer what the user stated over what an agent " +
         "recorded, and ask when unclear. Hits stating one claim are folded " +
         "into the newest; `collapsed` lists the others' ids. " +
-        "When present, `facts` lists up to four matched statement texts per entry. " +
+        "When present, `claims` lists up to four per entry as " +
+        "`holder · relation · value [qualifiers]`, and `facets` lists what one holder " +
+        "has under one key (`total` when cut). " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {

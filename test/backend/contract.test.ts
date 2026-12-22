@@ -100,18 +100,22 @@ beforeAll(async () => {
         JSON.stringify({
           shape: "passages",
           evidence_complete: true,
+          settled_through_lsn: "0",
+          accepted_write_lsn: "0",
+          facets: [],
           memories: [
             {
-              memory_id: "42", text: "Ada likes dark roast", speaker: "Ada", matched_statements: [],
+              memory_id: "42", text: "Ada likes dark roast", speaker: "Ada", claims: [],
+              ingested_at: "2",
               exchange: [
                 {
                   memory_id: "41", text: "Which coffee do you like?",
-                  occurred_at_unix_nanos: null, created_at_unix_nanos: 1,
+                  occurred_at_unix_nanos: null, created_at_unix_nanos: 1, ingested_at: "1",
                   speaker: null, matched: false,
                 },
                 {
                   memory_id: "42", text: "Ada likes dark roast",
-                  occurred_at_unix_nanos: null, created_at_unix_nanos: 2,
+                  occurred_at_unix_nanos: null, created_at_unix_nanos: 2, ingested_at: "2",
                   speaker: "Ada", matched: true,
                 },
               ],

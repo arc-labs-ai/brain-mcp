@@ -199,11 +199,21 @@ without filtering them. Set `include_graph: true` to add each returned hit's
 entities, statements and relations. Set `include_trace: true` to include the
 retrieval trace for diagnosis. Both switches are optional and default to off.
 
-Brief `facts` contains only the matched statement texts. Use `detail: "full"`
-to inspect the HTTP `matched_statements` on each unfolded hit. Each statement
-has `text`, `subject` and `event_at_unix_nanos` (an integer in Unix nanoseconds
-or `null` when no event time is recorded). An empty array means no statements
-matched.
+Brief `claims` on a hit lists at most four distinct claims as
+`holder · relation · value [qualifiers]`: the relation is prefixed `not` when
+the source denies it, and the brackets carry a modality other than `actual`, a
+currency other than `current` (`ended`, `superseded`, `contested`) and the
+event day. Brief `facets` lists what one holder has under one key as
+`{holder, key, members, total?}`, each member its value; `total` appears only
+when the server listed fewer members than the facet holds. Use
+`detail: "full"` for the HTTP shapes: each hit's `claims` (at most six, each
+with `holder`, `subject_text`, `relation {class, label[, cardinality]}`,
+`value {type: entity|literal|quantity|time}`, `polarity`, `modality`, `kind`,
+`event_at_unix_nanos`, `currency` and `sources {count, first}`), the
+response's `facets` (at most six, each with up to 32 members and up to eight
+occurrences per member) and, with `include_trace`,
+`trace.diagnostics.omitted_evidence`, naming `claims` or `facets` a read fault
+left out.
 
 **Reasoning** — Ask Brain to plan or answer over what it knows.
 
