@@ -151,7 +151,7 @@ key, and run as a non-root user.
 
 ## Tools
 
-58 tools over the tenant surface. `?` marks an optional argument. No tool takes
+60 tools over the tenant surface. `?` marks an optional argument. No tool takes
 a customer or tenant id: the identity is the caller's credential, resolved
 server-side, so there is nothing for an agent to set — or to get wrong.
 
@@ -189,6 +189,8 @@ default.
 | `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. The second half of correcting a fact, after `remember`ing the corrected one. |
 | `list_memories` | `limit?`, `cursor?`, `dir?`, `state?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
 | `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |
+| `list_speakers` | `limit?`, `cursor?` | One page of the speaker names this space's current memories carry, as `{data: [{name}], meta}` — who is mentioned or remembered here. `limit` is 1 to 100 (Brain's default is 50); pass the previous page's `meta.next_cursor` as `cursor` and read on until it is absent. Each name is one the memory list's `speaker` filter accepts. The order is stable and carries no meaning. |
+| `memory_feedback` | `items` | After a recall, report what happened to each returned memory: 1 to 64 `{memory_id, verdict}` items, one per memory, with `verdict` `used`, `not_used`, or `wrong` for a memory whose content is false. A ranking signal for Brain, not a correction — a claim changes only by `remember` with `replaces`, a supersede or a retract. Returns `recorded`, the `unknown` ids the space does not hold (not recorded), and the `wrong_claims` statement ids the `wrong` memories evidence. |
 | `materialize_directives` | `top_k?`, `min_confidence?`, `categories?` | Render this workspace's learned standing instructions into a system-prompt block, with the statement ids behind each line. Call it once at the start of a session rather than recalling directives one at a time. Reads namespace data, not space memories. |
 | `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import. A vector from a different embedder is refused rather than stored as noise. Refused on a created space. |
 

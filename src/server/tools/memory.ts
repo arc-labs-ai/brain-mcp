@@ -17,7 +17,7 @@ import {
 } from "../brief.js";
 import { ClaimFold, type FoldableHit, cosine } from "../collapse.js";
 import { fail, ok } from "../result.js";
-import { cursor, endUserSubject, unixNanos } from "../schema.js";
+import { cursor, endUserSubject, listPage, unixNanos } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 /**
@@ -73,6 +73,9 @@ async function nearDuplicate(
 
 /** The most ids one `remember` call forgets through `replaces`. */
 const MAX_REPLACES = 20;
+
+/** The most verdicts one `memory_feedback` call carries; Brain refuses more. */
+const MAX_FEEDBACK_VERDICTS = 64;
 
 /**
  * Forget each of `memoryIds`, listing the forgotten under `replaced` and each
@@ -409,6 +412,72 @@ export const memoryTools: readonly ToolDefinition[] = [
     async (backend, { memory_id }) => {
       try {
         return ok(await backend.inspectMemory(memory_id));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  ),
+  defineTool(
+    "list_speakers",
+    {
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      title: "List speakers",
+      description:
+        "Who is mentioned or remembered in this space: one page of the " +
+        "speakers' names, `{data: [{name}], meta}`. To ask about one, `recall`.",
+      inputSchema: {
+        // Brain's speakers page caps at 100.
+        limit: z.number().int().min(1).max(100).optional(),
+        cursor: listPage.cursor,
+      },
+    },
+    async (backend, { limit, cursor }) => {
+      try {
+        return ok(await backend.listMemorySpeakers({ limit, cursor }));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  ),
+  defineTool(
+    "memory_feedback",
+    {
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      title: "Memory feedback",
+      description:
+        "After a `recall`, report which memories you `used`, which you did " +
+        "not (`not_used`) and which were `wrong`: `wrong` is only for a memory " +
+        "whose content is false. A ranking signal, not a correction; to " +
+        "correct, `remember` with `replaces`.",
+      inputSchema: {
+        items: z
+          .array(
+            z.object({
+              memory_id: z
+                .string()
+                .regex(/^[0-9]+$/, "memory_id is a decimal memory id from `recall`"),
+              verdict: z.enum(["used", "not_used", "wrong"]),
+            }),
+          )
+          .min(1)
+          .max(MAX_FEEDBACK_VERDICTS)
+          .refine(
+            (items) => new Set(items.map((item) => item.memory_id)).size === items.length,
+            { message: "each memory takes one verdict" },
+          ),
+      },
+    },
+    async (backend, { items }) => {
+      try {
+        return ok(await backend.memoryFeedback(items));
       } catch (err) {
         return fail(err);
       }

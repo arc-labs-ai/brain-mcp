@@ -377,7 +377,7 @@ describe("the tools/list listing", () => {
       "`claims`",
     );
     // 81 KB before the listing was cut; every byte is paid on every turn.
-    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(40_000);
+    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(41_500);
   });
 
   it("still validates a bound the listing no longer shows", async () => {

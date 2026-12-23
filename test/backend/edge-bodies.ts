@@ -100,6 +100,7 @@ export function edgeResponse(method: string, path: string): unknown {
       processing_lag: 0,
     };
   }
+  if (path === "/v1/memories/feedback" && method === "POST") return FEEDBACK;
   if (path === "/v1/memories" && method === "GET") {
     return { data: [], meta: { total: { exactness: "exact", value: 0 } } };
   }
@@ -133,6 +134,14 @@ export function edgeResponse(method: string, path: string): unknown {
   if (method === "GET" && path in LIST_PAGES) return LIST_PAGES[path];
   return undefined;
 }
+
+/** What brain-edge answers a feedback call with: two of three recorded. */
+export const FEEDBACK = {
+  recorded: 2,
+  unknown: ["99"],
+  wrong_claims: ["01a26944-af31-7891-b6f4-c7130ff406ca"],
+  recorded_at_unix_nanos: 1_700,
+};
 
 /** The cursor every list page below continues with. */
 export const NEXT_CURSOR = "00000000000000070000000000000003";
@@ -175,6 +184,10 @@ export const LIST_PAGES: Record<string, unknown> = {
         created_at_unix_nanos: 1,
       },
     ],
+    meta: { next_cursor: NEXT_CURSOR },
+  },
+  "/v1/memories/speakers": {
+    data: [{ name: "Priya Nair" }],
     meta: { next_cursor: NEXT_CURSOR },
   },
   "/v1/extractors": {

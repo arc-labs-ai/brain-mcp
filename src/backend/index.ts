@@ -25,6 +25,7 @@ import {
   type EdgeKind,
   type LifecycleObligation,
   type LifecycleState,
+  type MemoryFeedbackVerdict,
   type MemoryKind,
   type MemoryStateFilter,
   NO_HTTP_RETRY,
@@ -270,14 +271,22 @@ export interface ListMemoriesOptions {
 }
 
 /**
- * One cursor page of `GET /v1/sessions`, `/v1/spaces`, `/v1/entity-types`
- * or `/v1/extractors`. A page may hold fewer than `limit` rows, even none, while
+ * One cursor page of `GET /v1/sessions`, `/v1/spaces`, `/v1/entity-types`,
+ * `/v1/extractors` or `/v1/memories/speakers`. A page may hold fewer than `limit` rows, even none, while
  * `meta.next_cursor` is present; the listing ends only when it is absent.
  */
 export interface ListPage {
   limit?: number;
   /** Lowercase hex, exactly as a previous page's `meta.next_cursor`. */
   cursor?: string;
+}
+
+/** One caller verdict on a recalled memory, for `POST /v1/memories/feedback`. */
+export interface MemoryVerdict {
+  /** Decimal memory id. */
+  memory_id: string;
+  /** `used`, `not_used`, or `wrong` for a memory whose content is false. */
+  verdict: MemoryFeedbackVerdict;
 }
 
 /** One page of `GET /v1/spaces`, optionally of the named spaces only. */
@@ -719,6 +728,29 @@ export class BrainBackend {
         cursor: opts.cursor,
         dir: opts.dir,
         state: opts.state,
+      }),
+    );
+  }
+
+  /** One page of the speakers this space's current memories name, in a
+   *  stable order that carries no meaning. */
+  async listMemorySpeakers(
+    page: ListPage = {},
+  ): Promise<RouteResponse<"GET /v1/memories/speakers">> {
+    return wire(await this.sdk().listMemorySpeakers(page));
+  }
+
+  /**
+   * Record the caller's verdicts on recalled memories: 1 to 64, each on a
+   * distinct memory. A verdict is a ranking signal, never a correction;
+   * memories the space does not hold come back under `unknown`, unrecorded.
+   */
+  async memoryFeedback(
+    items: readonly MemoryVerdict[],
+  ): Promise<RouteResponse<"POST /v1/memories/feedback">> {
+    return wire(
+      await this.sdk().memoryFeedback({
+        items: items.map(({ memory_id, verdict }) => ({ memoryId: memory_id, verdict })),
       }),
     );
   }
