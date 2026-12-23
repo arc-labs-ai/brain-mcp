@@ -225,28 +225,53 @@ export function recallHit(value: unknown, members: readonly unknown[] = [value])
   return hit;
 }
 
-/** A facet member as text: its value, `not` when denied, then its qualifiers. */
-function facetMember(value: unknown): string | undefined {
-  const c = row(row(value).claim);
-  const stated = claimValue(c.value);
+/**
+ * A set member: the end of its claim the member holds (the claim's value, or
+ * its holder when the set's holder is the claim's object), `not` when denied,
+ * then its qualifiers; and how many occurrences cite it. Undefined when that
+ * end has no readable text.
+ */
+function setMember(value: unknown): Row | undefined {
+  const m = row(value);
+  const c = row(m.claim);
+  const stated =
+    m.role === "subject"
+      ? (entityName(c.holder) ??
+        (typeof c.subject_text === "string" ? c.subject_text : undefined))
+      : claimValue(c.value);
   if (stated === undefined) return undefined;
   const denied = c.polarity === "negative" ? "not " : "";
-  return `${denied}${stated}${claimQualifiers(c)}`;
+  return {
+    value: `${denied}${stated}${claimQualifiers(c)}`,
+    occurrences: m.occurrence_total,
+  };
+}
+
+/** A set's reading labels across its spans, distinct, in cue order. */
+function setReadings(spans: readonly unknown[]): string[] {
+  const labels = new Set<string>();
+  for (const span of spans) {
+    for (const reading of rows(row(span).readings)) {
+      if (typeof reading.label === "string") labels.add(reading.label);
+    }
+  }
+  return [...labels];
 }
 
 /**
- * One facet: who holds it, under what key, and its members' values; `total`
- * only when the server listed fewer members than it holds.
+ * One set: who holds it, the readings its spans bound, and its members with
+ * their occurrence counts; `total` only when the server listed fewer members
+ * or occurrences than it holds.
  */
-function facet(value: unknown): Row {
-  const f = row(value);
+function recallSet(value: unknown): Row {
+  const s = row(value);
   return present({
-    holder: entityName(f.holder),
-    key: row(f.key).label,
-    members: rows(f.members)
-      .map(facetMember)
-      .filter((m): m is string => m !== undefined),
-    total: f.truncated === true ? f.total : undefined,
+    holder: entityName(s.holder),
+    readings: setReadings(rows(s.spans)),
+    members: rows(s.members)
+      .map(setMember)
+      .filter((m): m is Row => m !== undefined),
+    total: s.truncation !== null && s.truncation !== undefined ? s.total : undefined,
   });
 }
 
@@ -324,17 +349,17 @@ export function relation(value: unknown): Row {
 
 /**
  * A recall answer: the hits, plus `evidence_complete` only when it is false
- * (the one case an agent acts on), and claims, facets or a trace when present.
+ * (the one case an agent acts on), and claims, sets or a trace when present.
  */
 export function recallAnswer(value: unknown, memories?: Row[]): Row {
   const r = row(value);
   const claims = Array.isArray(r.claims) && r.claims.length > 0 ? r.claims : undefined;
-  const facets = rows(r.facets).map(facet);
+  const sets = rows(r.sets).map(recallSet);
   return present({
     memories: memories ?? rows(r.memories).map((hit) => recallHit(hit)),
     evidence_complete: r.evidence_complete === false ? false : undefined,
     claims,
-    facets: facets.length > 0 ? facets : undefined,
+    sets: sets.length > 0 ? sets : undefined,
     trace: r.trace,
   });
 }

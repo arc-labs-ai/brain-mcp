@@ -12,8 +12,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type {
-  RecallFacetDto,
   RecallHitClaimDto,
+  RecallSetDto,
 } from "../../src/backend/contract-types.js";
 import { BrainBackend, EmbeddingCache } from "../../src/backend/index.js";
 import type { Config, LogLevel } from "../../src/config/index.js";
@@ -40,8 +40,8 @@ let hits:
       fields?: Record<string, unknown>;
     }>
   | undefined;
-/** When set, the fake recall answers with these facets. */
-let facets: RecallFacetDto[] = [];
+/** When set, the fake recall answers with these sets. */
+let sets: RecallSetDto[] = [];
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
 /** When true, the fake gateway refuses every forget as not found. */
@@ -153,7 +153,8 @@ function reply(method: string, url: string): unknown {
       evidence_complete: true,
       relevance: "matched",
       memories,
-      facets,
+      sets,
+      paths: [],
       shape_disposition: "not_declared",
       claims: [],
       is_final: true,
@@ -307,7 +308,7 @@ beforeEach(() => {
   seen.length = 0;
   topScore = 0.5;
   hits = undefined;
-  facets = [];
+  sets = [];
   forgetFails = false;
   vectors = {};
   inspectRefused = undefined;
@@ -388,7 +389,7 @@ describe("the tools/list listing", () => {
 });
 
 describe("read results are brief by default", () => {
-  it("recall omits claims and facets when no hit carries a claim and the answer has no facet", async () => {
+  it("recall omits claims and sets when no hit carries a claim and the answer has no set", async () => {
     const { json, text } = await call("recall", { query: "when is the standup" });
     expect(json).toEqual({
       memories: [
@@ -472,39 +473,96 @@ describe("read results are brief by default", () => {
     ]);
   });
 
-  it("recall lists facets by holder and key, with total only when cut", async () => {
-    const occurrence = {
-      memory_id: HIT_ID,
-      session_ordinal: 0,
-      at_unix_nanos: 1,
-      quote: null,
-    };
-    facets = [
+  it("recall lists sets by holder and readings, members with occurrences, total only when cut", async () => {
+    const occurrence = { memory_id: HIT_ID, session_ordinal: 0, at_unix_nanos: 1 };
+    const hit = { type: "hit", rank: 0 } as const;
+    sets = [
       {
         holder: ANA,
-        key: { label: "visited", kind: "relation" },
+        spans: [
+          {
+            readings: [
+              { label: "visited", kind: "relation" },
+              { label: "city", kind: "class" },
+            ],
+            relaxed: false,
+            occurrences: { occurrences: 3, open_ended: 0, possibly_restated: 0 },
+          },
+          { readings: [{ label: "visited", kind: "relation" }], relaxed: true },
+        ],
         members: [
-          { claim: claim("visited", literal("Lisbon")), occurrences: [occurrence] },
+          {
+            claim: claim("visited", literal("Lisbon")),
+            role: "object",
+            occurrences: [occurrence],
+            occurrence_total: 2,
+            evidence: hit,
+          },
           {
             claim: claim("visited", literal("Porto"), { polarity: "negative" }),
+            role: "object",
             occurrences: [occurrence],
+            occurrence_total: 1,
+            evidence: { type: "quote", memory_id: HIT_ID, text: "not Porto" },
           },
         ],
         total: 9,
-        truncated: true,
+        truncation: "budget",
       },
       {
         holder: { id: "e-x", name: null, kind: null },
-        key: { label: "pet", kind: "class" },
-        members: [{ claim: claim("has", literal("a cat")), occurrences: [occurrence] }],
+        spans: [{ readings: [{ label: "pet", kind: "class" }], relaxed: false }],
+        members: [
+          {
+            claim: claim("has", literal("a cat")),
+            role: "object",
+            occurrences: [occurrence],
+            occurrence_total: 1,
+            evidence: hit,
+          },
+        ],
         total: 1,
-        truncated: false,
+        truncation: null,
+      },
+      {
+        holder: { id: "e-lisbon", name: "Lisbon", kind: "place" },
+        spans: [
+          { readings: [{ label: "visited", kind: "relation_of" }], relaxed: false },
+        ],
+        members: [
+          {
+            claim: claim("visited", {
+              type: "entity",
+              entity: { id: "e-lisbon", name: "Lisbon", kind: "place" },
+              classes: [],
+            }),
+            role: "subject",
+            occurrences: [occurrence],
+            occurrence_total: 1,
+            evidence: hit,
+          },
+        ],
+        total: 1,
+        truncation: null,
       },
     ];
     const { json } = await call("recall", { query: "where has Ana been" });
-    expect(json.facets).toEqual([
-      { holder: "Ana", key: "visited", members: ["Lisbon", "not Porto"], total: 9 },
-      { holder: "e-x", key: "pet", members: ["a cat"] },
+    expect(json.sets).toEqual([
+      {
+        holder: "Ana",
+        readings: ["visited", "city"],
+        members: [
+          { value: "Lisbon", occurrences: 2 },
+          { value: "not Porto", occurrences: 1 },
+        ],
+        total: 9,
+      },
+      { holder: "e-x", readings: ["pet"], members: [{ value: "a cat", occurrences: 1 }] },
+      {
+        holder: "Lisbon",
+        readings: ["visited"],
+        members: [{ value: "Ana", occurrences: 1 }],
+      },
     ]);
   });
 
@@ -584,7 +642,7 @@ describe("read results are brief by default", () => {
       "lexical",
       "statement",
     ]);
-    expect(json.facets).toEqual([]);
+    expect(json.sets).toEqual([]);
   });
 
   it("list_statements drops extractor bookkeeping and unset instants", async () => {

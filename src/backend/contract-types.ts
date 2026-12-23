@@ -222,7 +222,8 @@ export type AttributionBasis =
   | "observed"
   | "reported"
   | "recorded"
-  | "inferred";
+  | "inferred"
+  | "shared";
 
 export interface AttributionDto {
   agent: AttributionAgentDto;
@@ -1393,6 +1394,8 @@ export interface OpenRelationLabelDto {
   predicate_id: number | null;
 }
 
+export type PathStopWire = "deadline" | "rows" | "no_edge" | "kind_mismatch";
+
 export interface PermissionsDto {
   can_encode: boolean;
   can_recall: boolean;
@@ -1443,7 +1446,8 @@ export type PremiseUnknownDto =
   | "unresolved"
   | "extraction_pending"
   | "extraction_failed"
-  | "read_fault";
+  | "read_fault"
+  | "other_holder";
 
 export type ProjectorDropCauseDto =
   | "not_memory_backed"
@@ -1479,12 +1483,14 @@ export interface PutLlmCredentialDto {
   created_at_unix_nanos: number;
 }
 
+export type QuantityBoundView = "exact" | "approximate" | "at_least" | "at_most";
+
 export interface QuantityDto {
   value: QuantityValue;
   unit: QuantityUnit;
   property: string;
   of: QuantityOfDto | null;
-  approximate: boolean;
+  bound: QuantityBoundView;
   subset_of: QuantityReferenceDto | null;
   inferred: boolean;
   derived: boolean;
@@ -1584,7 +1590,7 @@ export type RecallClaimValueDto =
   | { type: "quantity"; value: string; high: string | null; unit: string | null }
   | { type: "time"; stated: string };
 
-export type RecallDegradedDto = "semantic_unavailable";
+export type RecallDegradedDto = "semantic_unavailable" | "graph_walk";
 
 export interface RecallEdgeDto {
   target: string;
@@ -1602,33 +1608,6 @@ export interface RecallEntityRefDto {
   id: string;
   name: string | null;
   kind: string | null;
-}
-
-export interface RecallFacetDto {
-  holder: RecallEntityRefDto;
-  key: RecallFacetKeyDto;
-  members: RecallFacetMemberDto[];
-  total: number;
-  truncated: boolean;
-}
-
-export interface RecallFacetKeyDto {
-  label: string;
-  kind: RecallFacetKeyKindDto;
-}
-
-export type RecallFacetKeyKindDto = "relation" | "class" | "holds";
-
-export interface RecallFacetMemberDto {
-  claim: RecallHitClaimDto;
-  occurrences: RecallFacetOccurrenceDto[];
-}
-
-export interface RecallFacetOccurrenceDto {
-  memory_id: string;
-  session_ordinal: number | null;
-  at_unix_nanos: number | null;
-  quote: string | null;
 }
 
 export interface RecallGraphDto {
@@ -1649,6 +1628,49 @@ export interface RecallHitClaimDto {
   currency: RecallClaimCurrencyDto;
   sources: RecallClaimSourcesDto;
 }
+
+export type RecallMemberEvidenceDto =
+  | { type: "hit"; rank: number }
+  | { type: "quote"; memory_id: string; text: string | null };
+
+export type RecallMemberRoleDto = "object" | "subject";
+
+export interface RecallPathAnchorDto {
+  entity: RecallEntityRefDto;
+  operand: number;
+  ambiguous: boolean;
+}
+
+export type RecallPathCompletionDto =
+  | { state: "complete" }
+  | { state: "partial"; reached: number; of: number; stop: RecallPathStopDto };
+
+export type RecallPathDirectionDto = "forward" | "backward";
+
+export interface RecallPathDto {
+  anchor: RecallPathAnchorDto;
+  edges: RecallPathEdgeDto[];
+  answer: RecallClaimValueDto | null;
+  completion: RecallPathCompletionDto;
+  score: number;
+  truncated_steps: number;
+}
+
+export interface RecallPathEdgeDto {
+  statement: string;
+  relation: RecallClaimRelationDto;
+  direction: RecallPathDirectionDto;
+  from: RecallEntityRefDto;
+  to: RecallClaimValueDto;
+  memories: RecallPathMemoryDto[];
+}
+
+export interface RecallPathMemoryDto {
+  memory_id: string;
+  quote: string | null;
+}
+
+export type RecallPathStopDto = "deadline" | "rows" | "no_edge" | "kind_mismatch";
 
 export interface RecallPremiseClaimDto {
   statement: string;
@@ -1698,7 +1720,8 @@ export interface RecallResponseDto {
   emptied_by_state?: ClaimStateDto;
   cell?: RecallCellDto;
   claims: RecallClaimDto[];
-  facets: RecallFacetDto[];
+  sets: RecallSetDto[];
+  paths: RecallPathDto[];
   claims_next_cursor?: string;
   is_final: boolean;
   cumulative_count: number;
@@ -1708,6 +1731,49 @@ export interface RecallResponseDto {
   accepted_write_lsn: string;
   degraded?: RecallDegradedDto;
 }
+
+export interface RecallSetDto {
+  holder: RecallEntityRefDto;
+  spans: RecallSetSpanDto[];
+  members: RecallSetMemberDto[];
+  total: number;
+  truncation: RecallSetTruncationDto | null;
+}
+
+export interface RecallSetMemberDto {
+  claim: RecallHitClaimDto;
+  role: RecallMemberRoleDto;
+  occurrences: RecallSetOccurrenceDto[];
+  occurrence_total: number;
+  evidence: RecallMemberEvidenceDto;
+}
+
+export interface RecallSetOccurrenceDto {
+  memory_id: string;
+  session_ordinal: number | null;
+  at_unix_nanos: number | null;
+}
+
+export interface RecallSetOccurrencesDto {
+  occurrences: number;
+  open_ended: number;
+  possibly_restated: number;
+}
+
+export interface RecallSetReadingDto {
+  label: string;
+  kind: RecallSetReadingKindDto;
+}
+
+export type RecallSetReadingKindDto = "relation" | "relation_of" | "class" | "holds";
+
+export interface RecallSetSpanDto {
+  readings: RecallSetReadingDto[];
+  relaxed: boolean;
+  occurrences?: RecallSetOccurrencesDto;
+}
+
+export type RecallSetTruncationDto = "budget" | "deadline";
 
 export interface RecallStatementDto {
   id: string;
@@ -1757,6 +1823,7 @@ export interface RecallTraceDto {
   assembly: RecallTraceAssemblyDto;
   resolution: RecallTraceResolutionDto;
   embed: RecallTraceEmbedDto;
+  walk?: RecallTraceWalk;
 }
 
 export interface RecallTraceEmbedDto {
@@ -1768,7 +1835,7 @@ export interface RecallTraceEmbedDto {
   semantic_unavailable: boolean;
 }
 
-export type RecallTraceEvidencePartDto = "claims" | "facets";
+export type RecallTraceEvidencePartDto = "claims" | "sets";
 
 export interface RecallTraceFilterChainDto {
   before: number;
@@ -1923,6 +1990,45 @@ export interface RecallTraceStatementSourceDto {
   statement_id: string;
   fused_rank: number;
   fused_score: number;
+}
+
+export interface RecallTraceWalk {
+  depths: RecallTraceWalkDepth[];
+  refused: RecallTraceWalkRefusals;
+  cycles_skipped: number;
+  witness_rejects: number;
+  stop: RecallTraceWalkStop | null;
+  reads: number;
+  elapsed_us: number;
+  slowest_read_us: number;
+  paths: RecallTraceWalkPath[];
+}
+
+export interface RecallTraceWalkDepth {
+  rows_allowed: number;
+  rows_read: number;
+  states_expanded: number;
+  pruned: number;
+  truncated: number;
+}
+
+export interface RecallTraceWalkPath {
+  complete: boolean;
+  reserved: number;
+}
+
+export interface RecallTraceWalkRefusals {
+  superseded: number;
+  denied: number;
+  modality: number;
+  unbound: number;
+  not_admitted: number;
+  out_of_window: number;
+}
+
+export interface RecallTraceWalkStop {
+  reason: PathStopWire;
+  depth: number;
 }
 
 export interface ReceiptRowsOfAdmissionDiagnostic {

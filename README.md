@@ -207,16 +207,20 @@ Brief `claims` on a hit lists at most four distinct claims as
 `holder · relation · value [qualifiers]`: the relation is prefixed `not` when
 the source denies it, and the brackets carry a modality other than `actual`, a
 currency other than `current` (`ended`, `superseded`, `contested`) and the
-event day. Brief `facets` lists what one holder has under one key as
-`{holder, key, members, total?}`, each member its value; `total` appears only
-when the server listed fewer members than the facet holds. Use
+event day. Brief `sets` lists what one holder has under the readings a cue
+bound as `{holder, readings, members, total?}`: `readings` are the distinct
+reading labels across the set's spans, and each member is
+`{value, occurrences}`, its value (or the claim's holder when the set's holder
+is the claim's object) and how many occurrences cite it. `total` appears only
+when the server listed fewer members or occurrences than the set holds. Use
 `detail: "full"` for the HTTP shapes: each hit's `claims` (at most six, each
 with `holder`, `subject_text`, `relation {class, label[, cardinality]}`,
 `value {type: entity|literal|quantity|time}`, `polarity`, `modality`, `kind`,
 `event_at_unix_nanos`, `currency` and `sources {count, first}`), the
-response's `facets` (at most six, each with up to 32 members and up to eight
-occurrences per member) and, with `include_trace`,
-`trace.diagnostics.omitted_evidence`, naming `claims` or `facets` a read fault
+response's `sets` (each with `holder`, `spans`, `members` carrying `role`,
+`occurrences`, `occurrence_total` and `evidence` tagged by `type`, `total` and
+`truncation`, bounded by the response's byte budget) and, with `include_trace`,
+`trace.diagnostics.omitted_evidence`, naming `claims` or `sets` a read fault
 left out.
 
 **Reasoning** — Ask Brain to plan or answer over what it knows.

@@ -291,8 +291,9 @@ export const memoryTools: readonly ToolDefinition[] = [
         "recorded, and ask when unclear. Hits stating one claim are folded " +
         "into the newest; `collapsed` lists the others' ids. " +
         "When present, `claims` lists up to four per entry as " +
-        "`holder · relation · value [qualifiers]`, and `facets` lists what one holder " +
-        "has under one key (`total` when cut). " +
+        "`holder · relation · value [qualifiers]`, and `sets` lists what one holder " +
+        "has under the readings a cue bound, each member with its occurrence " +
+        "count (`total` when cut). " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {

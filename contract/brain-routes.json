@@ -1,6 +1,6 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
-  "source_sha256": "e33ef2ea9c22c99b3d7197011d94420066fd08febfbaa431d592fb1faed75476",
+  "source_sha256": "3311b5357499b136e7103008f4c2a82b944db5423ef9bf13199d18c4634e9f28",
   "generated_from": 70,
   "routes": [
     {
@@ -415,6 +415,7 @@
     "target",
     "text",
     "time_range",
+    "time_window",
     "title",
     "to_entity",
     "trace",
