@@ -1,7 +1,7 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
-  "source_sha256": "869b8d7b87ba7f0a7380558001d62506d7013dc8213b2698fd8cbdaae9621734",
-  "generated_from": 68,
+  "source_sha256": "e33ef2ea9c22c99b3d7197011d94420066fd08febfbaa431d592fb1faed75476",
+  "generated_from": 70,
   "routes": [
     {
       "method": "GET",
@@ -134,6 +134,14 @@
     {
       "method": "POST",
       "path": "/v1/memories/{id}/supersede"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories/feedback"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories/speakers"
     },
     {
       "method": "POST",
@@ -341,6 +349,7 @@
     "include_trace",
     "ingested_from",
     "ingested_to",
+    "items",
     "kind",
     "kinds",
     "label",

@@ -429,7 +429,7 @@ export interface EncodeResponseDto {
   auto_edges_added: number;
   lsn: string;
   space_id: string;
-  session_id: string;
+  session_id: string | null;
   edges_out_count: number;
   embedding_model_fp: string;
   pending_stages: StageKindDto[];
@@ -716,7 +716,15 @@ export interface InspectIndexDto {
   index: InspectIndexNameWire;
   state: string;
   at: number | null;
+  holds?: InspectIndexHoldsDto;
 }
+
+export type InspectIndexHoldsDto =
+  | { terms: number; fields: number }
+  | { dims: number }
+  | { questions: number }
+  | { entities: number; relations: number }
+  | { links: number };
 
 export type InspectIndexNameWire =
   | "text"
@@ -913,16 +921,24 @@ export interface ListEntitiesResponseDto {
   next_cursor?: string;
 }
 
+export interface ListEntityTypesMetaDto {
+  next_cursor?: string;
+}
+
 /** Answers GET /v1/entity-types. */
 export interface ListEntityTypesResponseDto {
-  items: EntityTypeDto[];
-  total: number;
+  data: EntityTypeDto[];
+  meta: ListEntityTypesMetaDto;
+}
+
+export interface ListExtractorsMetaDto {
+  next_cursor?: string;
 }
 
 /** Answers GET /v1/extractors. */
 export interface ListExtractorsResponseDto {
-  items: ExtractorDto[];
-  total: number;
+  data: ExtractorDto[];
+  meta: ListExtractorsMetaDto;
 }
 
 /** Answers GET /v1/entities/{id}/relations. */
@@ -940,16 +956,26 @@ export interface ListSchemasResponseDto {
   next_cursor?: string;
 }
 
+export interface ListSessionsMetaDto {
+  space_id: string;
+  next_cursor?: string;
+}
+
 /** Answers GET /v1/sessions. */
 export interface ListSessionsResponseDto {
-  space_id: string;
-  sessions: SessionSummaryDto[];
+  data: SessionSummaryDto[];
+  meta: ListSessionsMetaDto;
+}
+
+export interface ListSpacesMetaDto {
+  next_cursor?: string;
+  cross_shard_complete: boolean;
 }
 
 /** Answers GET /v1/spaces. */
 export interface ListSpacesResponseDto {
-  spaces: SpaceSummaryDto[];
-  cross_shard_complete: boolean;
+  data: SpaceSummaryDto[];
+  meta: ListSpacesMetaDto;
 }
 
 /** Answers GET /v1/statements. */
@@ -1017,7 +1043,7 @@ export interface MemoryDetailDto {
   kind: MemoryKindDto;
   speaker: string | null;
   space_id: string;
-  session_id: string;
+  session_id: string | null;
   session_ordinal: number | null;
   lifecycle: MemoryLifecycleDto;
   ingested_at: string;
@@ -1044,6 +1070,16 @@ export interface MemoryEdgeDto {
   annotation?: string;
 }
 
+/** Answers POST /v1/memories/feedback. */
+export interface MemoryFeedbackResponseDto {
+  recorded: number;
+  unknown: string[];
+  wrong_claims: string[];
+  recorded_at_unix_nanos: number;
+}
+
+export type MemoryHistoryActorKindDto = "extraction" | "subject";
+
 export type MemoryHistoryChangeDto =
   | "stored"
   | "fact_added"
@@ -1064,6 +1100,7 @@ export interface MemoryHistoryEntryDto {
   object_id?: string;
   by_memory?: string;
   actor?: string;
+  actor_kind?: MemoryHistoryActorKindDto;
 }
 
 export interface MemoryHistoryMetaDto {
@@ -1092,7 +1129,7 @@ export interface MemoryHit {
   ingested_at: string;
   graph?: RecallGraphDto;
   space_id: string | null;
-  session_id: string;
+  session_id: string | null;
   session_ordinal: number | null;
   lifecycle: MemoryLifecycleDto;
   counts: KnownOfMemoryRowCounts;
@@ -1163,7 +1200,7 @@ export interface MemoryListItemDto {
   kind: MemoryKindDto;
   speaker: string | null;
   space_id: string;
-  session_id: string;
+  session_id: string | null;
   session_ordinal: number | null;
   lifecycle: MemoryLifecycleDto;
   ingested_at: string;
@@ -1208,6 +1245,7 @@ export type MemoryPipelineStageRecordWire = {
   stage: MemoryPipelineStageWire;
   attempt: number;
   at: number | null;
+  queued_at?: number;
 } & MemoryPipelineStageStateWire;
 
 export type MemoryPipelineStageStateWire =
@@ -1305,6 +1343,20 @@ export interface MemorySimilarPageDto {
 export interface MemorySourceDto {
   client_request_id?: string;
   key_id?: string;
+}
+
+export interface MemorySpeakerDto {
+  name: string;
+}
+
+export interface MemorySpeakersMetaDto {
+  next_cursor?: string;
+}
+
+/** Answers GET /v1/memories/speakers. */
+export interface MemorySpeakersPageDto {
+  data: MemorySpeakerDto[];
+  meta: MemorySpeakersMetaDto;
 }
 
 /** Answers POST /v1/memories/{id}/supersede. */
@@ -2408,7 +2460,7 @@ export type StructuralSlot =
 export interface SubscriptionEventDto {
   event_type: string;
   memory_id?: string;
-  session_id: string;
+  session_id: string | null;
   text: string;
   kind: MemoryKindDto;
   salience: number;
@@ -2573,6 +2625,7 @@ export interface BrainRouteResponses {
   "GET /v1/memories/{id}/inspect": MemoryInspectDto;
   "GET /v1/memories/{id}/related": MemoryRelatedPageDto;
   "GET /v1/memories/{id}/similar": MemorySimilarPageDto;
+  "GET /v1/memories/speakers": MemorySpeakersPageDto;
   "GET /v1/relations/{id}": RelationDetailDto;
   "GET /v1/schema": SchemaDto;
   "GET /v1/schemas": ListSchemasResponseDto;
@@ -2598,6 +2651,7 @@ export interface BrainRouteResponses {
   "POST /v1/memories/{id}/reextract": MemoryReextractResponseDto;
   "POST /v1/memories/{id}/restore": MemoryRestoreResponseDto;
   "POST /v1/memories/{id}/supersede": MemorySupersedeResponseDto;
+  "POST /v1/memories/feedback": MemoryFeedbackResponseDto;
   "POST /v1/memories/vector": EncodeResponseDto;
   "POST /v1/plan": PlanResponseDto;
   "POST /v1/procedural/materialize": MaterializeProceduralResponseDto;

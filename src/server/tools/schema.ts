@@ -8,6 +8,7 @@
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok } from "../result.js";
+import { listPage } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 /** The DSL by example; the brain-schema skill's reference holds the full grammar. */
@@ -145,11 +146,11 @@ export const schemaTools: readonly ToolDefinition[] = [
       },
       title: "List extractors",
       description: "The extractors that read each new memory, and what they may produce.",
-      inputSchema: {},
+      inputSchema: listPage,
     },
-    async (backend) => {
+    async (backend, { limit, cursor }) => {
       try {
-        return ok(await backend.listExtractors());
+        return ok(await backend.listExtractors({ limit, cursor }));
       } catch (err) {
         return fail(err);
       }

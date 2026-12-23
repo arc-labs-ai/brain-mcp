@@ -269,6 +269,23 @@ export interface ListMemoriesOptions {
   state?: MemoryStateFilter;
 }
 
+/**
+ * One cursor page of `GET /v1/sessions`, `/v1/spaces`, `/v1/entity-types`
+ * or `/v1/extractors`. A page may hold fewer than `limit` rows, even none, while
+ * `meta.next_cursor` is present; the listing ends only when it is absent.
+ */
+export interface ListPage {
+  limit?: number;
+  /** Lowercase hex, exactly as a previous page's `meta.next_cursor`. */
+  cursor?: string;
+}
+
+/** One page of `GET /v1/spaces`, optionally of the named spaces only. */
+export interface ListSpacesPage extends ListPage {
+  /** 1-200 distinct `space_id`s; sent comma-joined as `ids`. */
+  ids?: string[];
+}
+
 /** `GET /v1/graph`. */
 export interface GraphOptions {
   limit?: number;
@@ -1204,15 +1221,20 @@ export class BrainBackend {
     ) as RouteResponse<"GET /v1/schemas">;
   }
 
-  /** The extractors registered for this namespace. Read-only: extraction is
-   *  always on and cannot be toggled. */
-  async listExtractors(): Promise<RouteResponse<"GET /v1/extractors">> {
-    return wire(await this.sdk().listExtractors());
+  /** One page of the extractors this scope resolves, by qualified name.
+   *  Read-only: extraction is always on and cannot be toggled. */
+  async listExtractors(
+    page: ListPage = {},
+  ): Promise<RouteResponse<"GET /v1/extractors">> {
+    return wire(await this.sdk().listExtractors(page));
   }
 
-  /** The entity types this workspace can use, with their numeric ids. */
-  async listEntityTypes(): Promise<RouteResponse<"GET /v1/entity-types">> {
-    return wire(await this.sdk().listEntityTypes());
+  /** One page of the entity types this workspace can use, by name, with
+   *  their numeric ids. */
+  async listEntityTypes(
+    page: ListPage = {},
+  ): Promise<RouteResponse<"GET /v1/entity-types">> {
+    return wire(await this.sdk().listEntityTypes(page));
   }
 
   /** Drop one declared predicate or relation type.
@@ -1293,9 +1315,9 @@ export class BrainBackend {
     return wire(await this.sdk().createSession({ sessionId: BigInt(sessionId), title }));
   }
 
-  /** Page through this space's sessions. */
-  async listSessions(limit?: number): Promise<RouteResponse<"GET /v1/sessions">> {
-    return wire(await this.sdk().listSessions({ limit }));
+  /** One page of this space's sessions, most recently active first. */
+  async listSessions(page: ListPage = {}): Promise<RouteResponse<"GET /v1/sessions">> {
+    return wire(await this.sdk().listSessions(page));
   }
 
   /** Retire a session. Soft by default; `hard` erases it. */
@@ -1306,9 +1328,10 @@ export class BrainBackend {
     return wire(await this.sdk().deleteSession(BigInt(sessionId), { hard }));
   }
 
-  /** List the spaces this credential can see. */
-  async listSpaces(limit?: number): Promise<RouteResponse<"GET /v1/spaces">> {
-    return wire(await this.sdk().listSpaces({ limit }));
+  /** One page of the spaces this credential can see, by space id; `ids`
+   * keeps only the named ones. */
+  async listSpaces(page: ListSpacesPage = {}): Promise<RouteResponse<"GET /v1/spaces">> {
+    return wire(await this.sdk().listSpaces(page));
   }
 
   /** Counts and stored bytes for one space; the edge answers only for the

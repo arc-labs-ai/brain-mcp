@@ -18,6 +18,7 @@
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok, refuse } from "../result.js";
+import { listPage, spaceIds } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 export const workspaceTools: readonly ToolDefinition[] = [
@@ -57,14 +58,12 @@ export const workspaceTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "List sessions",
-      description: "The sessions in this space, newest first.",
-      inputSchema: {
-        limit: z.number().int().min(1).max(200).optional(),
-      },
+      description: "This space's sessions, most recently active first.",
+      inputSchema: listPage,
     },
-    async (backend, { limit }) => {
+    async (backend, { limit, cursor }) => {
       try {
-        return ok(await backend.listSessions(limit));
+        return ok(await backend.listSessions({ limit, cursor }));
       } catch (err) {
         return fail(err);
       }
@@ -103,15 +102,14 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "List spaces",
       description:
-        "The spaces this key can see. Reads namespace data, not space " +
-        "memories; `whoami` names yours.",
-      inputSchema: {
-        limit: z.number().int().min(1).max(200).optional(),
-      },
+        "The spaces this key can see, by id. Reads namespace data, not space " +
+        "memories; `whoami` names yours. `meta.cross_shard_complete: false` " +
+        "means the listing is partial.",
+      inputSchema: { ...listPage, ids: spaceIds.optional() },
     },
-    async (backend, { limit }) => {
+    async (backend, { limit, cursor, ids }) => {
       try {
-        return ok(await backend.listSpaces(limit));
+        return ok(await backend.listSpaces({ limit, cursor, ids }));
       } catch (err) {
         return fail(err);
       }

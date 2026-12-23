@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { detail, entity, page, relation, shaped } from "../brief.js";
 import { fail, ok } from "../result.js";
-import { cursor, endUserSubject, includeTombstoned } from "../schema.js";
+import { cursor, endUserSubject, includeTombstoned, listPage } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 export const entityTools: readonly ToolDefinition[] = [
@@ -54,12 +54,13 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "List entity types",
-      description: "Entity types and the numeric `entity_type_id` other tools take.",
-      inputSchema: {},
+      description:
+        "Entity types by name, with the numeric `entity_type_id` other tools take.",
+      inputSchema: listPage,
     },
-    async (backend) => {
+    async (backend, { limit, cursor }) => {
       try {
-        return ok(await backend.listEntityTypes());
+        return ok(await backend.listEntityTypes({ limit, cursor }));
       } catch (err) {
         return fail(err);
       }

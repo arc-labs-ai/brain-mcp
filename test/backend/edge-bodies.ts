@@ -130,5 +130,64 @@ export function edgeResponse(method: string, path: string): unknown {
       stats_epoch: 0,
     };
   }
+  if (method === "GET" && path in LIST_PAGES) return LIST_PAGES[path];
   return undefined;
 }
+
+/** The cursor every list page below continues with. */
+export const NEXT_CURSOR = "00000000000000070000000000000003";
+
+/**
+ * One non-final cursor page of each unfiltered list route, as brain-edge
+ * answers it: rows under `data`, the continuation under `meta.next_cursor`.
+ */
+export const LIST_PAGES: Record<string, unknown> = {
+  "/v1/sessions": {
+    data: [
+      {
+        session_id: "3",
+        created_at_unix_nanos: 1,
+        last_active_unix_nanos: 7,
+        title: null,
+        memory_count: 2,
+      },
+    ],
+    meta: { space_id: "01a26943-6082-7f03-a038-8c6799bae39b", next_cursor: NEXT_CURSOR },
+  },
+  "/v1/spaces": {
+    data: [
+      {
+        space_id: "01a26943-6082-7f03-a038-8c6799bae39b",
+        created_at_unix_nanos: 1,
+        last_active_unix_nanos: 7,
+        memory_count: 2,
+        session_count: 1,
+      },
+    ],
+    meta: { next_cursor: NEXT_CURSOR, cross_shard_complete: true },
+  },
+  "/v1/entity-types": {
+    data: [
+      {
+        entity_type_id: 4,
+        type_qname: "acme:Person",
+        declared: true,
+        created_at_unix_nanos: 1,
+      },
+    ],
+    meta: { next_cursor: NEXT_CURSOR },
+  },
+  "/v1/extractors": {
+    data: [
+      {
+        extractor_id: 4,
+        namespace: "acme",
+        name: "people",
+        kind: "llm",
+        schema_version: 1,
+        created_at_unix_nanos: 1,
+      },
+    ],
+    meta: { next_cursor: NEXT_CURSOR },
+  },
+};

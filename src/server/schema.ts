@@ -96,6 +96,42 @@ export const cursor = z
   .min(1)
   .describe("From `next_cursor`, with the same filters.");
 
+/**
+ * Paging for the unfiltered cursor lists: sessions, spaces, entity types and
+ * extractors. A tool returns one page as `{data, meta}`; a page may hold
+ * fewer than `limit` rows, even none, while `meta.next_cursor` is present,
+ * and the listing ends only when `meta.next_cursor` is absent.
+ */
+export const listPage = {
+  limit: z.number().int().min(1).max(200).optional(),
+  cursor: z
+    .string()
+    .regex(/^[0-9a-f]+$/, "a cursor is the lowercase hex of `meta.next_cursor`")
+    .optional()
+    .describe(
+      "Previous page's `meta.next_cursor`. Read on until it is absent; a page may be short or empty.",
+    ),
+};
+
+/**
+ * The spaces `list_spaces` keeps: 1-200 distinct `space_id`s, sent to the
+ * edge comma-joined, so an id may not hold a comma. An id naming no space of
+ * the namespace is absent from the page, not refused.
+ */
+export const spaceIds = z
+  .array(
+    z
+      .string()
+      .refine((id) => id.trim() !== "", { message: "a space id is not blank" })
+      .refine((id) => !id.includes(","), { message: "a space id holds no comma" }),
+  )
+  .min(1)
+  .max(200)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "ids must name distinct spaces",
+  })
+  .describe("Only these `space_id`s (max 200).");
+
 /** Include tombstoned rows. Memories removed by `forget` never come back. */
 export const includeTombstoned = z.boolean();
 

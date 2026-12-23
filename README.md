@@ -272,8 +272,8 @@ left out.
 | `validate_schema` | `schema_document` | Check a schema document without storing it. Use before upload_schema so a malformed document is caught before it changes anything. |
 | `upload_schema` | `schema_document` | Add declarations to the workspace schema. Additive: it cannot drop a declaration, and changing an existing one is a conflict. Replacing a schema destructively is not available here. |
 | `list_schema_versions` | `limit?`, `cursor?` | The schema's version history, as opposed to `get_schema`'s one current document. Use to see when a declaration appeared. |
-| `list_entity_types` | — | The entity types this workspace can use, each with the numeric `entity_type_id` that `create_entity` and `list_entities` require. Read it when you have a `namespace:Name` and need the id. |
-| `list_extractors` | — | What will read a new memory and what it is allowed to produce. Read-only: extraction is always on. |
+| `list_entity_types` | `limit?`, `cursor?` | One page of the entity types this workspace can use, by name, each with the numeric `entity_type_id` that `create_entity` and `list_entities` require. Read it when you have a `namespace:Name` and need the id. |
+| `list_extractors` | `limit?`, `cursor?` | One page of what will read a new memory and what it is allowed to produce, by qualified name. Read-only: extraction is always on. |
 | `drop_schema_type` | `kind`, `name`, `force?`, `scope?` | Remove one declared `predicate` or `relation_type` — the only two droppable kinds. `force` is not a confirmation flag: it consents specifically to orphaning live rows. |
 | `replace_schema` | `schema_document`, `force_drop_existing`, `scope?` | Replace the whole document instead of merging. Anything the new document omits is a removal, and the rows bound to a dropped declaration go with it. `force_drop_existing` is required with no default; run it `false` first to see what would go. |
 
@@ -289,9 +289,9 @@ left out.
 | Tool | Args | What it does |
 |---|---|---|
 | `create_session` | `session_id`, `title?` | Provision a session so one conversation's memories can be told from another's. The id is yours to choose and the call is idempotent on it. |
-| `list_sessions` | `limit?` | The sessions in this workspace. |
+| `list_sessions` | `limit?`, `cursor?` | One page of the sessions in this workspace, most recently active first. |
 | `delete_session` | `session_id`, `hard?` | Retire a session. Soft by default, which leaves its memories in place. Refused on a created space. |
-| `list_spaces` | `limit?` | The spaces this credential can see. Reads namespace data, not space memories. It can be empty while your space exists; `whoami` says which one you write to. |
+| `list_spaces` | `limit?`, `cursor?`, `ids?` | One page of the spaces this credential can see, by space id; `ids` (1-200 distinct `space_id`s) keeps only those, and one naming no space of the namespace is absent; `meta.cross_shard_complete: false` means the listing is partial. Reads namespace data, not space memories. It can be empty while your space exists; `whoami` says which one you write to. |
 | `space_state` | `space` (`space_id` from `whoami`) | Counts (memories, entities, relations, sessions) and stored bytes for the space the call addresses; a figure reads `unknown` while it rebuilds. |
 | `create_space` | `metadata?` | Provision the space this connection addresses — the key's own, or the one named by `X-Brain-Space` / `BRAIN_SPACE` — and report its stats. A key allowed to create spaces creates one on first use, so this is rarely needed. Idempotent: `created: false` means it already existed. A space is an isolation boundary, unlike a session. |
 | `delete_space` | `confirm_space_id` | Erase the space this connection addresses — every memory, and the typed graph derived from it. Refused on a created space. No soft mode and nothing restores it. `confirm_space_id` is required and must equal the `space_id` `whoami` reports; a value that does not match is refused and deletes nothing. |
