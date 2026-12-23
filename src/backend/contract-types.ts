@@ -23,6 +23,218 @@
  * in `./index.ts`, where this client is stricter than the wire on purpose.
  */
 
+export interface AdmissionDiagnostic {
+  ordinal: number;
+  kind: AdmissionDiagnosticKind;
+  path: string | null;
+}
+
+export type AdmissionDiagnosticKind =
+  | "stringified_field_repaired"
+  | "quote_normalized"
+  | "missing_fact_link"
+  | "ambiguous_fact_link"
+  | "self_fact_link"
+  | "invalid_fact_link"
+  | "declared_role_mismatch"
+  | "declared_value_mismatch"
+  | "missing_time_anchor"
+  | "unresolved_time_anchor"
+  | "slot_quote_not_found"
+  | "slot_quote_ambiguous"
+  | "time_invalid_edtf"
+  | "time_precision_mismatch"
+  | "time_duration_mismatch"
+  | "time_actual_after_created_at"
+  | "time_unsplit_range"
+  | "time_year_from_reference"
+  | "ungrounded_value"
+  | "replaced_value_denied"
+  | "unresolved_reference"
+  | "time_invalid_recurrence"
+  | "time_recurring_point";
+
+export type AdmissionDispositionDto =
+  | { admitted: AssertionIdDto }
+  | { dropped: AdmissionReason };
+
+export type AdmissionReason =
+  | { compose_rejected: ComposeReason }
+  | "invalid_citation"
+  | "invalid_reference"
+  | "cyclic_reference"
+  | "invalid_role_shape"
+  | "incompatible_value"
+  | "invalid_assertion"
+  | "duplicate_identity"
+  | "out_of_scope_reference"
+  | "stale_reference"
+  | "invalid_link"
+  | "invalid_time_anchor"
+  | "invalid_quantity_reference";
+
+export type AdmitFailure = "deferred" | "deadline" | "stale_attempt" | "owner_refused";
+
+export type AdmitReceiptDto =
+  | "not_run"
+  | { failed: AdmitFailure }
+  | {
+      completed: {
+        outcomes: ReceiptRowsOfAdmitReceiptRowDto;
+        downgrades: ReceiptRowsOfSlotDowngradeView;
+        diagnostics: ReceiptRowsOfAdmissionDiagnostic;
+      };
+    };
+
+export interface AdmitReceiptRowDto {
+  ordinal: number;
+  disposition: AdmissionDispositionDto;
+}
+
+export type AgentKindDto = "person" | "agent" | "service" | "tool" | "device";
+
+export type AnchorOffsetView = { exact: string } | { at_most: string };
+
+export type AnchorRelation = "before" | "after" | "during" | "starts" | "ends" | "until";
+
+export type AssertionFallbackDto =
+  | "declared"
+  | "open"
+  | { unstructured: { created_at: CreatedAtDto | null } };
+
+export interface AssertionFillerDto {
+  slot: StructuralSlot;
+  value: AssertionValueDto;
+  citation: Citation;
+  schema_role?: string;
+  reference: RoleReferenceView | null;
+  label?: string;
+  question?: QuestionView;
+  purpose?: boolean;
+}
+
+export interface AssertionIdDto {
+  memory_id: string;
+  generation: string;
+  ordinal: number;
+}
+
+export interface AssertionInspectDto {
+  assertions: InspectPageDtoOfAssertionInspectRowDto;
+  receipt: InspectReceiptDto | null;
+}
+
+export interface AssertionInspectRowDto {
+  assertion_id: AssertionIdDto;
+  schema_generation_id: string;
+  text: string;
+  span: Span;
+  kind: AssertionKind;
+  predicate: AssertionPredicateView | null;
+  roles: AssertionFillerDto[];
+  circumstances: AssertionFillerDto[];
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
+  property: AssertionProperty | null;
+  attribution: AttributionDto[];
+  links: AssertionLinkDto[];
+  nested: boolean;
+  fallback: AssertionFallbackDto;
+  time: AssertionTimeDto | null;
+}
+
+export type AssertionKind = "event" | "state";
+
+export interface AssertionLinkDto {
+  kind: LinkKind;
+  target: AssertionIdDto;
+}
+
+export interface AssertionPredicateView {
+  base_form: string;
+  definition: string;
+  text: string | null;
+  span: Span | null;
+  lang: string;
+  resolution: PredicateResolution;
+  symmetric: boolean;
+}
+
+export interface AssertionProperty {
+  name: string;
+  values: PropertyValues;
+}
+
+export interface AssertionTimeAnchorDto {
+  target: AssertionIdDto;
+  relation: AnchorRelation;
+  offset: AnchorOffsetView | null;
+}
+
+export type AssertionTimeBoundDto =
+  | { known: TimePointDto }
+  | { uncertain: TimePointDto }
+  | "open"
+  | "unknown"
+  | "unresolved";
+
+export interface AssertionTimeDto {
+  text: string | null;
+  span: Span | null;
+  value: string | null;
+  precision: TimePrecisionDto;
+  zone: Zone;
+  approximate: boolean;
+  anchor: AssertionTimeAnchorDto | null;
+  explanation?: AssertionTimeExplanationDto;
+  rule?: string;
+}
+
+export interface AssertionTimeExplanationDto {
+  precision: string;
+  anchor: string | null;
+  reference: ReferenceBasis | null;
+}
+
+export type AssertionValueDto =
+  | { entity: { id: string; text: string | null } }
+  | { literal: string }
+  | { quantity: QuantityDto }
+  | { time: AssertionTimeDto }
+  | { assertion: AssertionIdDto };
+
+export interface Attachment {
+  text: string;
+  media_type: string;
+}
+
+export type AttributionAgentDto =
+  | "creator"
+  | "audience"
+  | "source"
+  | "segment_creator"
+  | { entity: string }
+  | { literal: string };
+
+export type AttributionBasis =
+  | "stated"
+  | "observed"
+  | "reported"
+  | "recorded"
+  | "inferred";
+
+export interface AttributionDto {
+  agent: AttributionAgentDto;
+  basis: AttributionBasis;
+  span: Span | null;
+}
+
+export interface Audience {
+  agent: string;
+  primary: boolean;
+}
+
 /** Answers GET /v1/capabilities. */
 export interface CapabilitiesDto {
   rerank: boolean;
@@ -33,6 +245,18 @@ export interface CapabilitiesDto {
   vector_dim: number;
 }
 
+export type Citation = { span: Span } | "creator" | "primary_audience" | "inferred";
+
+export interface CivilDateTimeDto {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  nanosecond: number;
+}
+
 export type ClaimStateDto =
   | "current"
   | "superseded"
@@ -41,9 +265,67 @@ export type ClaimStateDto =
   | "unsupported"
   | "retracted"
   | "voided"
-  | "unknown";
+  | "unspecified";
 
-export type CoverageDto = "empty" | "covered" | "behind" | "diverged" | "unknown";
+export type ComposeDisposition = "decoded" | { rejected: ComposeRefusal };
+
+export type ComposeFailure =
+  | "deferred"
+  | "deadline"
+  | "provider"
+  | "unavailable"
+  | "invalid_output"
+  | "limit_exceeded";
+
+export type ComposeReason =
+  | "quote_not_found"
+  | "quote_ambiguous"
+  | "invalid_predicate"
+  | "invalid_source"
+  | "invalid_schema"
+  | "malformed_candidate"
+  | "malformed_citation"
+  | "malformed_time"
+  | "malformed_quantity"
+  | "limit_exceeded"
+  | "schema_mismatch"
+  | "invalid_slot"
+  | "invalid_reference"
+  | "duplicate_identity"
+  | "noun_phrase_decomposition"
+  | "unsourced_denial"
+  | "speech_act";
+
+export type ComposeReceiptDto =
+  | "not_run"
+  | { failed: ComposeFailure }
+  | {
+      completed: {
+        used: ReceiptRowsOfInt;
+        unused: ReceiptRowsOfInt;
+        outcomes: ReceiptRowsOfComposeReceiptRowView;
+      };
+    };
+
+export interface ComposeReceiptRowView {
+  ordinal: number;
+  outcome: ComposeDisposition;
+}
+
+export interface ComposeRefusal {
+  reason: ComposeReason;
+  path: string;
+}
+
+export type CountDto = { exactness: "exact"; value: number } | { exactness: "unindexed" };
+
+export type CoverageDto = "empty" | "covered" | "behind" | "diverged" | "unavailable";
+
+export interface CreatedAtDto {
+  value: TimePointDto;
+  precision: TimePrecisionDto;
+  zone?: Zone;
+}
 
 /** Answers POST /v1/entities. */
 export interface CreateEntityResponseDto {
@@ -62,18 +344,56 @@ export interface CreateStatementResponseDto {
   chain_root: string;
 }
 
+export type DeclaredAgentView =
+  | "creator"
+  | "segment_creator"
+  | "audience"
+  | "audience_group"
+  | "organization"
+  | "source";
+
 /** Answers DELETE /v1/llm-credential. */
 export interface DeleteLlmCredentialDto {
   deleted: boolean;
 }
+
+export interface DerivationReceiptDto {
+  schema_generation_id: string;
+  detect: DetectReceiptDto;
+  compose: ComposeReceiptDto;
+  admit: AdmitReceiptDto;
+}
+
+export interface DetectedSpanView {
+  id: number;
+  label: number;
+  span: Span;
+  score: number;
+}
+
+export type DetectFailure =
+  | "deferred"
+  | "deadline"
+  | "provider"
+  | "invalid_output"
+  | "limit_exceeded";
+
+export type DetectReceiptDto =
+  | "not_run"
+  | { failed: DetectFailure }
+  | { completed: { findings: ReceiptRowsOfDetectedSpanView } };
+
+export type DowngradeReason =
+  | "missing_entity_evidence"
+  | "incompatible_entity_evidence"
+  | "unresolved_entity";
 
 export type DropReasonDto =
   | "filter"
   | "exclude"
   | "budget"
   | "diversity"
-  | "lane_declined"
-  | "unknown";
+  | "lane_declined";
 
 export type EdgeEndKindDto = "memory" | "entity" | "unknown";
 
@@ -92,7 +412,7 @@ export interface EdgeEventDto {
 
 export type EdgeOriginDto = "explicit" | "auto_derived" | "unknown";
 
-export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
+export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force";
 
 /**
  * Answers:
@@ -105,16 +425,17 @@ export interface EncodeResponseDto {
   was_deduplicated: boolean;
   salience: number;
   kind: MemoryKindDto;
-  created_at_unix_nanos: number;
+  ingested_at: string;
   auto_edges_added: number;
-  lsn: number;
+  lsn: string;
   space_id: string;
-  session_id: number;
+  session_id: string;
   edges_out_count: number;
   embedding_model_fp: string;
   pending_stages: StageKindDto[];
   has_active_schema: boolean;
   trace?: EncodeTraceDto;
+  processing_lag: number;
 }
 
 export interface EncodeTraceArtifactsDto {
@@ -151,6 +472,9 @@ export interface EncodeTraceRelationDto {
   source_name: string | null;
   predicate: string;
   target_name: string | null;
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
 }
 
 export interface EncodeTraceStageDto {
@@ -179,7 +503,8 @@ export interface EncodeTraceStatementDto {
  */
 export interface EntityDetailDto {
   entity_id: string;
-  entity_type_id: number;
+  entity_type_id: number | null;
+  kind: string | null;
   canonical_name: string | null;
   aliases: string[];
   attributes?: string;
@@ -201,9 +526,11 @@ export interface EntityTypeDto {
 export interface ExchangeMemberDto {
   memory_id: string;
   text: string | null;
-  occurred_at_unix_nanos: number | null;
-  created_at_unix_nanos: number;
-  speaker: string | null;
+  created_at?: CreatedAtDto;
+  assertion?: PromotedAssertionDto;
+  ingested_at: string;
+  creator: string | null;
+  attachments?: Attachment[];
   matched: boolean;
 }
 
@@ -223,14 +550,29 @@ export interface ForgetResponseDto {
   memory_id: string;
   was_already_forgotten: boolean;
   edges_removed: number;
+  restore_until: number | null;
 }
 
-export interface GraphEdgeDto {
+export type GenericRelationSlot =
+  | "object"
+  | "recipient"
+  | "participant"
+  | "destination"
+  | "location"
+  | "origin"
+  | "qualifier";
+
+export type GraphEdgeDto = {
   from_id: string;
   to_id: string;
   kind: string;
-  label: string;
-}
+  statement?: GraphStatementDto;
+  polarity?: Polarity;
+  modality?: Modality;
+  recurrence?: Recurrence;
+} & GraphEdgeIdentityDto;
+
+export type GraphEdgeIdentityDto = RelationIdentityDto | { label: string };
 
 export type GraphEventDto =
   | {
@@ -276,6 +618,7 @@ export type GraphEventDto =
       subject: string;
       predicate: string;
       confidence: number;
+      polarity: Polarity;
     }
   | {
       type: "statement_superseded";
@@ -304,7 +647,9 @@ export interface GraphNodeDto {
   id: string;
   kind: string;
   label: string;
-  type_qname: string;
+  type_qname: string | null;
+  entity_kind: string | null;
+  state?: ClaimStateDto;
 }
 
 /** Answers GET /v1/graph. */
@@ -313,6 +658,15 @@ export interface GraphPageDto {
   edges: GraphEdgeDto[];
   next_cursor?: string;
 }
+
+export interface GraphStatementDto {
+  statement_id: string;
+  predicate: string;
+  state: ClaimStateDto;
+  polarity: Polarity;
+}
+
+export type IdentityRuleView = "short_form";
 
 export interface InferenceStepDto {
   step_index: number;
@@ -323,6 +677,197 @@ export interface InferenceStepDto {
   inference_kind: string;
 }
 
+export type InspectAdmitReceiptDto =
+  | "not_run"
+  | { failed: AdmitFailure }
+  | {
+      completed: {
+        outcomes: InspectPageDtoOfAdmitReceiptRowDto;
+        downgrades: InspectPageDtoOfSlotDowngradeView;
+        diagnostics: InspectPageDtoOfAdmissionDiagnostic;
+      };
+    };
+
+export type InspectComposeReceiptDto =
+  | "not_run"
+  | { failed: ComposeFailure }
+  | {
+      completed: {
+        used: InspectPageDtoOfInt;
+        unused: InspectPageDtoOfInt;
+        outcomes: InspectPageDtoOfComposeReceiptRowView;
+      };
+    };
+
+export type InspectDetectReceiptDto =
+  | "not_run"
+  | { failed: DetectFailure }
+  | { completed: { findings: InspectPageDtoOfDetectedSpanView } };
+
+export interface InspectEntityDto {
+  id: string;
+  name: string | null;
+  type_qname: string;
+  kind: string | null;
+  aliases: string[];
+}
+
+export interface InspectIndexDto {
+  index: InspectIndexNameWire;
+  state: string;
+  at: number | null;
+}
+
+export type InspectIndexNameWire =
+  | "text"
+  | "meaning"
+  | "question"
+  | "graph"
+  | "relationship_search";
+
+export interface InspectKeywordWire {
+  field: string;
+  term: string;
+  ranges: InspectTextRangeWire[];
+}
+
+export interface InspectPageDtoOfAdmissionDiagnostic {
+  rows: AdmissionDiagnostic[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfAdmitReceiptRowDto {
+  rows: AdmitReceiptRowDto[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfAssertionInspectRowDto {
+  rows: AssertionInspectRowDto[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfComposeReceiptRowView {
+  rows: ComposeReceiptRowView[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfDetectedSpanView {
+  rows: DetectedSpanView[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfInt {
+  rows: number[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectPageDtoOfSlotDowngradeView {
+  rows: SlotDowngradeView[];
+  total: number;
+  next?: string;
+}
+
+export interface InspectQuestionWire {
+  ordinal: number;
+  text: string;
+  source: MatchedQuestionSourceWire;
+  answer_range?: InspectTextRangeWire;
+}
+
+export interface InspectReceiptDto {
+  schema_generation_id: string;
+  detect: InspectDetectReceiptDto;
+  compose: InspectComposeReceiptDto;
+  admit: InspectAdmitReceiptDto;
+}
+
+export interface InspectRelationDto {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  valid_from: number;
+  valid_to: number | null;
+  state: InspectRelationStateWire;
+  polarity: Polarity;
+}
+
+export type InspectRelationStateWire = "active" | "superseded" | "tombstoned";
+
+export interface InspectSectionDtoOfExchangeMemberDto {
+  items: ExchangeMemberDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectEntityDto {
+  items: InspectEntityDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectIndexDto {
+  items: InspectIndexDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectKeywordWire {
+  items: InspectKeywordWire[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectQuestionWire {
+  items: InspectQuestionWire[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectRelationDto {
+  items: InspectRelationDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfInspectStatementDto {
+  items: InspectStatementDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectSectionDtoOfMemoryEdgeDto {
+  items: MemoryEdgeDto[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectStatementDto {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: StatementObjectDto;
+  polarity: Polarity;
+  kind: string;
+  confidence: number;
+  state: ClaimStateDto;
+  valid_from: number;
+  valid_to: number | null;
+  superseded_by: string | null;
+  templated_questions: string[];
+}
+
+export interface InspectTextRangeWire {
+  start: number;
+  end: number;
+}
+
 export type KnownBytesDto =
   | { state: "exact"; value: StoreClassBytesDto }
   | { state: "unknown"; reason: UnknownReasonDto };
@@ -331,10 +876,25 @@ export type KnownCountsDto =
   | { state: "exact"; value: SpaceCountsDto }
   | { state: "unknown"; reason: UnknownReasonDto };
 
+export type KnownMemoryKindCountsDto =
+  | { state: "exact"; value: MemoryKindCountsDto }
+  | { state: "unknown"; reason: UnknownReasonDto };
+
+export type KnownOfMemoryRowCounts =
+  | { state: "exact"; value: MemoryRowCounts }
+  | { state: "unknown"; reason: UnknownReason };
+
 export interface LaneScoreDto {
   retriever: RetrieverNameDto;
   score: number;
 }
+
+export type LinkKind =
+  | "corrects"
+  | "exception_to"
+  | "instead_of"
+  | "part_of"
+  | "supports";
 
 /** Answers POST /v1/links. */
 export interface LinkResponseDto {
@@ -401,7 +961,7 @@ export interface ListStatementsResponseDto {
 
 /** Answers POST /v1/llm-credential/verify. */
 export interface LlmCredentialCheckDto {
-  status: string;
+  status: LlmCredentialVerifyOutcome;
   valid?: boolean;
   reason?: string;
   provider: string;
@@ -412,9 +972,35 @@ export interface LlmCredentialDto {
   provider: string;
   model: string;
   base_url: string;
+  base_url_allowed: boolean;
   fingerprint: string;
   created_at_unix_nanos: number;
 }
+
+export type LlmCredentialVerifyOutcome =
+  | "ok"
+  | "unauthorized"
+  | "not_found"
+  | "unreachable"
+  | "refused_by_policy"
+  | "tls_error"
+  | "timeout"
+  | "rate_limited";
+
+/** Answers GET /v1/llm-credential/defaults. */
+export interface LlmProviderDefaultsDto {
+  openai: string;
+  anthropic: string;
+}
+
+export interface MatchedQuestion {
+  ordinal: number;
+  source: MatchedQuestionSourceWire;
+  text: string;
+  answer_range: InspectTextRangeWire;
+}
+
+export type MatchedQuestionSourceWire = "hyde" | "turn";
 
 /** Answers POST /v1/procedural/materialize. */
 export interface MaterializeProceduralResponseDto {
@@ -422,6 +1008,31 @@ export interface MaterializeProceduralResponseDto {
   statement_ids: string[];
   total_candidates: number;
   trimmed_by_budget: boolean;
+}
+
+/** Answers GET /v1/memories/{id}. */
+export interface MemoryDetailDto {
+  memory_id: string;
+  text: string;
+  kind: MemoryKindDto;
+  speaker: string | null;
+  space_id: string;
+  session_id: string;
+  session_ordinal: number | null;
+  lifecycle: MemoryLifecycleDto;
+  ingested_at: string;
+  created_at?: CreatedAtDto;
+  salience_now: number;
+  salience_initial: number;
+  counts: KnownOfMemoryRowCounts;
+  text_len: number;
+  lsn: string;
+  stored_at: number;
+  supersedes?: string;
+  superseded_by?: string;
+  restore_until?: number;
+  pipeline: MemoryPipelineDetailWire | null;
+  source?: MemorySourceDto;
 }
 
 export interface MemoryEdgeDto {
@@ -433,29 +1044,70 @@ export interface MemoryEdgeDto {
   annotation?: string;
 }
 
+export type MemoryHistoryChangeDto =
+  | "stored"
+  | "fact_added"
+  | "fact_superseded"
+  | "fact_retracted"
+  | "relation_added"
+  | "relation_superseded"
+  | "linked"
+  | "unlinked"
+  | "superseded"
+  | "forgotten"
+  | "restored"
+  | "reextracted";
+
+export interface MemoryHistoryEntryDto {
+  at: number;
+  change: MemoryHistoryChangeDto;
+  object_id?: string;
+  by_memory?: string;
+  actor?: string;
+}
+
+export interface MemoryHistoryMetaDto {
+  next_cursor?: string;
+  truncated_before?: number;
+}
+
+/** Answers GET /v1/memories/{id}/history. */
+export interface MemoryHistoryPageDto {
+  data: MemoryHistoryEntryDto[];
+  meta: MemoryHistoryMetaDto;
+}
+
 export interface MemoryHit {
-  speaker: string | null;
+  creator: string | null;
   memory_id: string;
   text: string;
+  attachments?: Attachment[];
   similarity_score: number;
+  score: number;
   fused_score: number;
   rerank_score: number | null;
   confidence: number;
   salience_now: number;
   kind: MemoryKindDto;
-  created_at_unix_nanos: number;
+  ingested_at: string;
   graph?: RecallGraphDto;
   space_id: string | null;
-  session_id: number;
+  session_id: string;
+  session_ordinal: number | null;
+  lifecycle: MemoryLifecycleDto;
+  counts: KnownOfMemoryRowCounts;
+  pipeline: MemoryPipelineWire;
   edges: RecallEdgeDto[] | null;
   contributing_retrievers: RetrieverNameDto[];
   claims: RecallHitClaimDto[];
+  matched_question: MatchedQuestion | null;
   exchange: ExchangeMemberDto[];
   salience_initial: number;
-  lsn: number;
+  lsn: string;
   flags: number;
   consolidated_at_unix_nanos: number | null;
-  occurred_at_unix_nanos: number | null;
+  created_at?: CreatedAtDto;
+  assertion?: PromotedAssertionDto;
   edges_out_count: number;
   edges_in_count: number;
 }
@@ -464,41 +1116,204 @@ export interface MemoryHit {
 export interface MemoryInspectDto {
   memory_id: string;
   text: string;
-  artifact: StageArtifactDto;
-  edges: MemoryEdgeDto[];
-  edge_total_count: number | null;
-  edges_truncated: boolean;
+  sections: MemoryInspectSectionsDto;
+  pending: MemoryInspectSectionName[];
+  vector?: number[];
+  source_context?: SourceContextDto;
+  assertion_inspect?: AssertionInspectDto;
+}
+
+export type MemoryInspectSectionName =
+  | "statements"
+  | "entities"
+  | "relations"
+  | "links"
+  | "questions"
+  | "keywords"
+  | "indexing"
+  | "exchange";
+
+export interface MemoryInspectSectionsDto {
+  statements?: InspectSectionDtoOfInspectStatementDto;
+  entities?: InspectSectionDtoOfInspectEntityDto;
+  relations?: InspectSectionDtoOfInspectRelationDto;
+  links: InspectSectionDtoOfMemoryEdgeDto;
+  questions?: InspectSectionDtoOfInspectQuestionWire;
+  keywords?: InspectSectionDtoOfInspectKeywordWire;
+  indexing?: InspectSectionDtoOfInspectIndexDto;
+  exchange?: InspectSectionDtoOfExchangeMemberDto;
+}
+
+export interface MemoryKindCountsDto {
+  episodic: CountDto;
+  semantic: CountDto;
+  consolidated: CountDto;
 }
 
 export type MemoryKindDto = "episodic" | "semantic" | "consolidated" | "unknown";
+
+export type MemoryLifecycleDto =
+  | { state: "current" }
+  | { state: "superseded"; superseded_by: string }
+  | { state: "forgotten"; forgotten_at: number; restore_until?: number };
 
 export interface MemoryListItemDto {
   memory_id: string;
   text: string;
   kind: MemoryKindDto;
-  state: MemoryStateDto;
-  created_at_unix_nanos: number;
-  occurred_at_unix_nanos: number;
-  last_accessed_at_unix_nanos: number;
-  salience: number;
-  access_count: number;
-  statement_count: number;
-  entity_count: number;
-  relation_count: number;
+  speaker: string | null;
   space_id: string;
-  session_id: number;
-  source_request_id: string;
+  session_id: string;
+  session_ordinal: number | null;
+  lifecycle: MemoryLifecycleDto;
+  ingested_at: string;
+  created_at?: CreatedAtDto;
+  salience_now: number;
+  salience_initial: number;
+  counts: KnownOfMemoryRowCounts;
+  pipeline: MemoryPipelineWire;
+  source?: MemorySourceDto;
+}
+
+export interface MemoryListMetaDto {
+  next_cursor?: string;
+  total: MemoryListTotalWire;
+  scanned_through?: number;
 }
 
 /** Answers GET /v1/memories. */
 export interface MemoryListPageDto {
-  items: MemoryListItemDto[];
-  cumulative_count: number;
-  is_final: boolean;
+  data: MemoryListItemDto[];
+  meta: MemoryListMetaDto;
+}
+
+export type MemoryListTotalWire =
+  | { exactness: "exact"; value: number }
+  | { exactness: "estimate"; value: number }
+  | { exactness: "unknown" };
+
+export type MemoryPipelineCauseWire =
+  | "permanent_provider_failure"
+  | "retry_exhausted"
+  | "publication_failed"
+  | "invalid_data";
+
+export interface MemoryPipelineDetailWire {
+  settled: boolean;
+  halted: boolean;
+  stages: MemoryPipelineStageRecordWire[];
+}
+
+export type MemoryPipelineStageRecordWire = {
+  stage: MemoryPipelineStageWire;
+  attempt: number;
+  at: number | null;
+} & MemoryPipelineStageStateWire;
+
+export type MemoryPipelineStageStateWire =
+  | { state: "queued" }
+  | { state: "started" }
+  | { state: "retrying" }
+  | { state: "completed" }
+  | { state: "failed"; cause: MemoryPipelineCauseWire }
+  | { state: "skipped" };
+
+export type MemoryPipelineStageWire =
+  | "embedding"
+  | "extraction"
+  | "entity_resolution"
+  | "statement_indexing"
+  | "lexical_publication"
+  | "statement_vectors"
+  | "auto_edges"
+  | "temporal_edges";
+
+export type MemoryPipelineWire =
+  | { state: "settled" }
+  | { state: "processing"; stage?: MemoryPipelineStageWire }
+  | { state: "failed"; stage: MemoryPipelineStageWire; cause: MemoryPipelineCauseWire }
+  | { state: "unknown"; reason: UnknownReason };
+
+export type MemoryReextractOutcomeDto = "queued" | "already_extracted";
+
+/** Answers POST /v1/memories/{id}/reextract. */
+export interface MemoryReextractResponseDto {
+  memory_id: string;
+  outcome: MemoryReextractOutcomeDto;
+  write_lsn: string;
+}
+
+export interface MemoryRelatedGroupDto {
+  group: MemoryRelatedGroupKind;
+  count: number;
+  count_exact: boolean;
+  items: MemoryRelatedItemDto[];
   next_cursor?: string;
 }
 
-export type MemoryStateDto = "active" | "tombstoned" | "unknown";
+export type MemoryRelatedGroupKind =
+  | "shared_entity"
+  | "shared_relation"
+  | "contradicts"
+  | "supersedes"
+  | "superseded_by"
+  | "same_exchange";
+
+export interface MemoryRelatedItemDto extends MemoryListItemDto {
+  via: string[];
+}
+
+export type MemoryRelatedMetaDto = Record<string, never>;
+
+/** Answers GET /v1/memories/{id}/related. */
+export interface MemoryRelatedPageDto {
+  data: MemoryRelatedGroupDto[];
+  meta: MemoryRelatedMetaDto;
+}
+
+export type MemoryRestoreOutcomeDto = "restored" | "already_active";
+
+/** Answers POST /v1/memories/{id}/restore. */
+export interface MemoryRestoreResponseDto {
+  memory_id: string;
+  outcome: MemoryRestoreOutcomeDto;
+}
+
+export interface MemoryRowCounts {
+  statements: number;
+  entities: number;
+  people: number;
+  relations: number;
+  links_in: number;
+  links_out: number;
+}
+
+export interface MemorySimilarItemDto extends MemoryListItemDto {
+  score: number;
+}
+
+export interface MemorySimilarMetaDto {
+  incomplete: boolean;
+}
+
+/** Answers GET /v1/memories/{id}/similar. */
+export interface MemorySimilarPageDto {
+  data: MemorySimilarItemDto[];
+  meta: MemorySimilarMetaDto;
+}
+
+export interface MemorySourceDto {
+  client_request_id?: string;
+  key_id?: string;
+}
+
+/** Answers POST /v1/memories/{id}/supersede. */
+export interface MemorySupersedeResponseDto {
+  memory_id: string;
+  superseded_id: string;
+  lsn: string;
+  pending_stages: StageKindDto[];
+}
 
 /** Answers POST /v1/entities/{id}/merge. */
 export interface MergeEntityResponseDto {
@@ -516,7 +1331,15 @@ export type Modality =
   | "required"
   | "permitted"
   | "counterfactual"
-  | "recommended";
+  | "recommended"
+  | "asked";
+
+export interface OpenRelationLabelDto {
+  text: string;
+  definition: string;
+  role: RelationRole | null;
+  predicate_id: number | null;
+}
 
 export interface PermissionsDto {
   can_encode: boolean;
@@ -546,14 +1369,54 @@ export interface PlanStepDto {
 
 export type Polarity = "positive" | "negative";
 
+export type PredicateResolution = { declared: number } | "open";
+
+export type PremiseBasisWire =
+  | { basis: "declared"; agent: DeclaredAgentView }
+  | { basis: "composer"; label: ReferenceLabelView | null }
+  | { basis: "unrecorded" };
+
+export type PremiseContradictionDto = "other_subject" | "value" | "denied";
+
+export type PremiseExtractionDto = "settled" | "pending" | "failed" | "read_fault";
+
+export type PremiseStateDto =
+  | "supported"
+  | "contradicted"
+  | "no_evidence"
+  | "contested"
+  | "unknown";
+
+export type PremiseUnknownDto =
+  | "unresolved"
+  | "extraction_pending"
+  | "extraction_failed"
+  | "read_fault";
+
 export type ProjectorDropCauseDto =
   | "not_memory_backed"
   | "statement_has_no_evidence_memory"
   | "duplicate_memory"
   | "memory_row_missing"
   | "memory_tombstoned"
-  | "out_of_caller_scope"
-  | "unknown";
+  | "out_of_caller_scope";
+
+export interface PromotedAssertionDto {
+  id: AssertionIdDto;
+  time: PromotedTimeDto | null;
+}
+
+export interface PromotedTimeDto {
+  start: AssertionTimeBoundDto;
+  end: AssertionTimeBoundDto;
+  precision: TimePrecisionDto;
+  approximate: boolean;
+  span: Span | null;
+  anchor: AssertionTimeAnchorDto | null;
+  text?: string;
+}
+
+export type PropertyValues = "one" | "many";
 
 /** Answers PUT /v1/llm-credential. */
 export interface PutLlmCredentialDto {
@@ -563,6 +1426,38 @@ export interface PutLlmCredentialDto {
   fingerprint: string;
   created_at_unix_nanos: number;
 }
+
+export interface QuantityDto {
+  value: QuantityValue;
+  unit: QuantityUnit;
+  property: string;
+  of: QuantityOfDto | null;
+  approximate: boolean;
+  subset_of: QuantityReferenceDto | null;
+  inferred: boolean;
+  derived: boolean;
+  spans: QuantitySpans;
+}
+
+export type QuantityOfDto = { entity: string } | { role: string };
+
+export interface QuantityReferenceDto {
+  assertion: AssertionIdDto;
+  ordinal: number;
+}
+
+export interface QuantitySpans {
+  value: Span | null;
+  unit: Span | null;
+  of: Span | null;
+}
+
+export interface QuantityUnit {
+  text: string;
+  code: string | null;
+}
+
+export type QuantityValue = { value: string } | { range: { low: string; high: string } };
 
 /** Answers POST /v1/query/explain. */
 export interface QueryExplainResponseDto {
@@ -576,13 +1471,14 @@ export interface QueryTraceResponseDto {
   total_latency_ms: number;
 }
 
+export type QuestionView = "whether" | { which: StructuralSlot };
+
 export type ReadStrategyDto =
   | "rescore"
   | "codes_then_rescore"
   | "resident_hnsw"
   | "shared_hnsw"
-  | "mixed"
-  | "unknown";
+  | "mixed";
 
 /** Answers POST /v1/reason. */
 export interface ReasonResponseDto {
@@ -596,19 +1492,21 @@ export interface RecallCellDto {
   predicate: string;
 }
 
+export type RecallClaimCurrencyDto = "current" | "ended" | "superseded" | "contested";
+
 export interface RecallClaimDto {
   statement_id: string;
   object_label: string;
   object_entity_id?: string;
+  object_value?: StatementValueDto;
   state: ClaimStateDto;
+  polarity: Polarity;
   tier: TrustTierDto;
   confidence: number;
   valid_from_unix_nanos: number;
   valid_to_unix_nanos: number;
   evidence: string[];
 }
-
-export type RecallClaimCurrencyDto = "current" | "ended" | "superseded" | "contested";
 
 export type RecallClaimKindDto = "event" | "state";
 
@@ -633,6 +1531,8 @@ export type RecallClaimValueDto =
   | { type: "literal"; text: string }
   | { type: "quantity"; value: string; high: string | null; unit: string | null }
   | { type: "time"; stated: string };
+
+export type RecallDegradedDto = "semantic_unavailable";
 
 export interface RecallEdgeDto {
   target: string;
@@ -675,7 +1575,7 @@ export interface RecallFacetMemberDto {
 export interface RecallFacetOccurrenceDto {
   memory_id: string;
   session_ordinal: number | null;
-  at_unix_nanos: number;
+  at_unix_nanos: number | null;
   quote: string | null;
 }
 
@@ -698,18 +1598,48 @@ export interface RecallHitClaimDto {
   sources: RecallClaimSourcesDto;
 }
 
+export interface RecallPremiseClaimDto {
+  statement: string;
+  memory: string;
+  subject: string;
+  basis: PremiseBasisWire;
+}
+
+export interface RecallPremiseDto {
+  state: PremiseStateDto;
+  asked: string[];
+  found: string[];
+  contradiction?: PremiseContradictionDto;
+  unknown?: PremiseUnknownDto;
+  claims: RecallPremiseClaimDto[];
+  memories: RecallPremiseMemoryDto[];
+}
+
+export interface RecallPremiseMemoryDto {
+  memory: string;
+  extraction: PremiseExtractionDto;
+  unresolved: number;
+}
+
 export type RecallPropertyCardinalityDto = "one" | "many";
 
 export interface RecallRelationDto {
   from_name: string | null;
   predicate: string;
   to_name: string | null;
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
 }
+
+export type RecallRelevanceDto = "unjudged" | "matched" | "no_match";
 
 /** Answers POST /v1/recall. */
 export interface RecallResponseDto {
   shape: string;
   evidence_complete: boolean;
+  relevance: RecallRelevanceDto;
+  premise?: RecallPremiseDto;
   memories: MemoryHit[];
   shape_disposition: ShapeDispositionDto;
   empty_reason?: EmptyReasonDto;
@@ -722,6 +1652,9 @@ export interface RecallResponseDto {
   cumulative_count: number;
   estimated_remaining?: number;
   trace?: RecallTraceDto;
+  settled_through_lsn: string;
+  accepted_write_lsn: string;
+  degraded?: RecallDegradedDto;
 }
 
 export interface RecallStatementDto {
@@ -731,6 +1664,7 @@ export interface RecallStatementDto {
   object_label: string | null;
   object_entity_id?: string;
   confidence: number;
+  polarity: Polarity;
   event_at_unix_nanos?: number;
 }
 
@@ -759,6 +1693,7 @@ export interface RecallTraceDiagnosticsDto {
 }
 
 export interface RecallTraceDto {
+  matched_questions: RecallTraceMatchedQuestionDto[];
   occurrence: RecallTraceOccurrenceDto;
   diagnostics: RecallTraceDiagnosticsDto;
   retrievers: RecallTraceRetrieverDto[];
@@ -772,31 +1707,36 @@ export interface RecallTraceDto {
   embed: RecallTraceEmbedDto;
 }
 
-export type RecallTraceEvidencePartDto = "claims" | "facets";
-
 export interface RecallTraceEmbedDto {
   cue_latency_ms: number;
   query_latency_ms: number;
   query_reused_cue: boolean;
   query_hedge_fired: boolean;
   query_hedge_won: boolean;
+  semantic_unavailable: boolean;
 }
+
+export type RecallTraceEvidencePartDto = "claims" | "facets";
 
 export interface RecallTraceFilterChainDto {
   before: number;
+  after_salience: number;
   after_type: number;
   after_temporal: number;
   after_confidence: number;
   after_tombstone: number;
   after_supersession: number;
   after_as_of: number;
+  after_summary: number;
   after_limit: number;
+  dropped_by_salience: TraceItemDto[];
   dropped_by_type: string[];
   dropped_by_temporal: string[];
   dropped_by_confidence: string[];
   dropped_by_tombstone: string[];
   dropped_by_supersession: TraceItemDto[];
   dropped_by_as_of: TraceItemDto[];
+  dropped_by_summary: TraceItemDto[];
   dropped_by_limit: TraceItemDto[];
 }
 
@@ -815,6 +1755,42 @@ export interface RecallTraceGapDto {
   reason: DropReasonDto | null;
 }
 
+export interface RecallTraceHopDto {
+  reads: number;
+  hubs_skipped: number;
+  steps_rejected_by_witness: number;
+  paths: RecallTraceHopPathDto[];
+}
+
+export interface RecallTraceHopPathDto {
+  seed: string;
+  r1: string | null;
+  entity: string;
+  r2: string | null;
+  target: string;
+  path_score: number;
+  depth: number;
+  admitted: boolean;
+}
+
+export type RecallTraceLane =
+  | "semantic"
+  | "memory_lexical"
+  | "statement_lexical"
+  | "statement_vector"
+  | "hype"
+  | "statement_subject"
+  | "reverse_index"
+  | "typed_graph"
+  | "occurrence_walk"
+  | "coverage"
+  | "hydration";
+
+export interface RecallTraceMatchedQuestionDto {
+  memory_id: string;
+  question: MatchedQuestion;
+}
+
 export type RecallTraceOccurrenceCapDto =
   | "record_seeds"
   | "peers"
@@ -826,8 +1802,10 @@ export type RecallTraceOccurrenceCapDto =
 export interface RecallTraceOccurrenceDto {
   seeds: number;
   admissions: number;
+  reached: number;
   visited: number;
   cap: RecallTraceOccurrenceCapDto | null;
+  hop: RecallTraceHopDto;
 }
 
 export interface RecallTraceProjectorDropDto {
@@ -850,6 +1828,7 @@ export interface RecallTraceResolutionDto {
 
 export interface RecallTraceRetrieverDto {
   name: RetrieverNameDto;
+  lane: RecallTraceLane;
   status: RetrieverStatusDto;
   status_detail: string;
   latency_ms: number;
@@ -894,25 +1873,112 @@ export interface RecallTraceStatementSourceDto {
   fused_score: number;
 }
 
+export interface ReceiptRowsOfAdmissionDiagnostic {
+  rows: AdmissionDiagnostic[];
+  total: number;
+  returned: number;
+}
+
+export interface ReceiptRowsOfAdmitReceiptRowDto {
+  rows: AdmitReceiptRowDto[];
+  total: number;
+  returned: number;
+}
+
+export interface ReceiptRowsOfComposeReceiptRowView {
+  rows: ComposeReceiptRowView[];
+  total: number;
+  returned: number;
+}
+
+export interface ReceiptRowsOfDetectedSpanView {
+  rows: DetectedSpanView[];
+  total: number;
+  returned: number;
+}
+
+export interface ReceiptRowsOfInt {
+  rows: number[];
+  total: number;
+  returned: number;
+}
+
+export interface ReceiptRowsOfSlotDowngradeView {
+  rows: SlotDowngradeView[];
+  total: number;
+  returned: number;
+}
+
+export type Recurrence = "single" | "recurring";
+
+export type ReferenceBasis = "said_at" | "ingested_at";
+
+export type ReferenceLabelView =
+  | "speaker"
+  | "addressee"
+  | "reader"
+  | "speaker_group"
+  | "narrator"
+  | "named"
+  | "pro_form"
+  | "described";
+
+export type ReferenceResolutionView =
+  | { basis: "declared"; agent: DeclaredAgentView }
+  | { basis: "composer" }
+  | { basis: "identity"; rule: IdentityRuleView }
+  | { basis: "unresolved" };
+
 /** Answers GET /v1/relations/{id}. */
-export interface RelationDetailDto {
+export interface RelationDetailDto extends RelationIdentityDto {
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
+  from_entity: string;
+  from_name: string | null;
+  from_kind: string | null;
+  to_entity: string;
+  to_name: string | null;
+  to_kind: string | null;
+  record: RelationRecordDto;
+}
+
+export interface RelationEvidenceDto {
+  count: number;
+  sources: RelationSourceDto[];
+}
+
+export interface RelationIdentityDto {
   relation_id: string;
   relation_type: string;
-  from_entity: string;
-  to_entity: string;
+  open_label: OpenRelationLabelDto | null;
+  symmetric: boolean;
+  evidence: RelationEvidenceDto;
+}
+
+export interface RelationRecordDto {
   confidence: number;
   valid_from_unix_nanos: number;
   valid_to_unix_nanos: number;
-  is_symmetric: boolean;
-  properties?: string;
+  properties: string | null;
   version: number;
-  superseded_by?: string;
-  supersedes?: string;
+  superseded_by: string | null;
+  supersedes: string | null;
   chain_root: string;
   extractor_id: number;
   extracted_at_unix_nanos: number;
   tombstoned_at_unix_nanos: number;
   tombstoned: boolean;
+}
+
+export interface RelationRole {
+  slot: GenericRelationSlot;
+  name?: string;
+}
+
+export interface RelationSourceDto {
+  memory_id: string;
+  assertion_id: AssertionIdDto | null;
 }
 
 export type ResolutionOutcomeDto =
@@ -923,8 +1989,7 @@ export type ResolutionOutcomeDto =
   | "displaced_empty_no_current_claim"
   | "displaced_empty_not_in_force"
   | "displaced_one_current_claim"
-  | "displaced_multi_valued"
-  | "unknown";
+  | "displaced_multi_valued";
 
 export type ResolutionTierDto =
   | "none"
@@ -942,6 +2007,7 @@ export interface ResolveEntityResponseDto {
   confidence: number;
   entity_id: string | null;
   candidate_ids: string[];
+  short_form: boolean;
 }
 
 /** Answers POST /v1/statements/{id}/retract. */
@@ -950,14 +2016,15 @@ export interface RetractStatementResponseDto {
   will_zero_at_unix_nanos: number;
 }
 
-export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement" | "unknown";
+export type RetrieverNameDto = "semantic" | "lexical" | "graph" | "statement";
 
-export type RetrieverStatusDto =
-  | "success"
-  | "skipped"
-  | "timeout"
-  | "failure"
-  | "unknown";
+export type RetrieverStatusDto = "success" | "skipped" | "timeout" | "failure";
+
+export interface RoleReferenceView {
+  span: Span | null;
+  label: ReferenceLabelView;
+  resolution: ReferenceResolutionView;
+}
 
 /** Answers DELETE /v1/schema/{kind}/{name}. */
 export interface SchemaDropResponseDto {
@@ -987,6 +2054,19 @@ export interface SchemaErrorDto {
   column: number;
   length: number;
   severity: SchemaSeverityDto;
+}
+
+export type SchemaRederivationState = "idle" | "running" | "complete" | "failed";
+
+export interface SchemaRederivationStatusDto {
+  schema_generation_id: string;
+  state: SchemaRederivationState;
+  scan_complete: boolean;
+  examined: string;
+  replaced: string;
+  skipped: string;
+  pending: string;
+  failed: string;
 }
 
 /** Answers PUT /v1/schema. */
@@ -1019,10 +2099,25 @@ export interface SchemaVersionDto {
   has_source_text: boolean;
 }
 
+export interface SegmentSourceDto {
+  span: Span;
+  created_at?: CreatedAtDto;
+  creator?: string;
+}
+
+/** Answers GET /v1/sessions/{id}. */
+export interface SessionDetailDto {
+  session_id: string;
+  title?: string;
+  memory_count: number;
+  created_at: number;
+  last_active: number;
+}
+
 /** Answers DELETE /v1/sessions/{id}. */
 export interface SessionErasedDto {
   space_id: string;
-  session_id: number;
+  session_id: string;
   existed: boolean;
   memories_forgotten: number;
 }
@@ -1030,7 +2125,7 @@ export interface SessionErasedDto {
 /** Answers POST /v1/sessions. */
 export interface SessionProvisionDto {
   space_id: string;
-  session_id: number;
+  session_id: string;
   created: boolean;
   created_at_unix_nanos: number;
   last_active_unix_nanos: number;
@@ -1038,20 +2133,64 @@ export interface SessionProvisionDto {
 }
 
 export interface SessionSummaryDto {
-  session_id: number;
+  session_id: string;
   created_at_unix_nanos: number;
   last_active_unix_nanos: number;
   title: string | null;
   memory_count: number;
 }
 
-export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced" | "unknown";
+export type ShapeDispositionDto = "not_declared" | "honoured" | "displaced";
+
+export interface SlotDowngradeView {
+  ordinal: number;
+  slot: StructuralSlot;
+  filler: number;
+  reason: DowngradeReason;
+}
+
+export interface Source {
+  id: string | null;
+  title: string | null;
+  part_of: string | null;
+}
+
+export interface SourceContextDto {
+  created_at?: CreatedAtDto;
+  creator?: string;
+  submitter?: string;
+  audience?: Audience[];
+  source?: Source;
+  attachments?: Attachment[];
+  lang?: string;
+  region?: string;
+  segments: SegmentSourceDto[];
+  source_kind?: SourceKindDto;
+  creator_kind?: AgentKindDto;
+  participants?: string[];
+  audience_group?: string;
+  on_behalf_of?: string;
+  organization?: string;
+}
+
+export type SourceKindDto =
+  | "conversation_turn"
+  | "document"
+  | "email"
+  | "note"
+  | "log"
+  | "tool_output"
+  | "instructions"
+  | "narrative"
+  | "form";
 
 export interface SpaceCountsDto {
-  memories: number;
-  entities: number;
-  relations: number;
-  sessions: number;
+  memories: CountDto;
+  entities: CountDto;
+  relations: CountDto;
+  sessions: CountDto;
+  statements: CountDto;
+  forgotten: CountDto;
 }
 
 /** Answers DELETE /v1/spaces. */
@@ -1073,9 +2212,42 @@ export interface SpaceProvisionDto {
 
 /** Answers GET /v1/spaces/{space}/state. */
 export interface SpaceStateDto {
+  extraction: string;
   counts: KnownCountsDto;
+  by_kind: KnownMemoryKindCountsDto;
   stored_bytes: KnownBytesDto;
   stats_epoch: number;
+}
+
+/** Answers GET /v1/spaces/{space}/status. */
+export interface SpaceStatusDto {
+  accepted_write_lsn: string;
+  settled_through_lsn: string;
+  settled: boolean;
+  embedding_pending: number;
+  extraction_pending: number;
+  entity_resolution_pending: number;
+  statement_indexing_pending: number;
+  lexical_publication_pending: number;
+  statement_vectors_queued: number;
+  statement_vectors_in_flight: number;
+  auto_edges_pending: number;
+  temporal_edges_pending: number;
+  failed_writes: number;
+  first_failure: SpaceStatusFailureDto | null;
+  latest_failure: SpaceStatusFailureDto | null;
+  schema_rederivation: SchemaRederivationStatusDto;
+  processing_lag: number;
+  processing_lag_budget: number;
+}
+
+export interface SpaceStatusFailureDto {
+  write_lsn: string;
+  member: number;
+  stage: string;
+  cause: string;
+  at_unix_nanos: number | null;
+  memory_id: string | null;
 }
 
 export interface SpaceSummaryDto {
@@ -1086,11 +2258,17 @@ export interface SpaceSummaryDto {
   session_count: number;
 }
 
+export interface Span {
+  start: number;
+  end: number;
+}
+
 export interface StageArtifactDto {
   vector: number[];
   record: StageRecordDto | null;
   keyword_fields: StageKeywordFieldDto[];
   graph: StageGraphDto | null;
+  receipt?: DerivationReceiptDto;
 }
 
 export type StageEventDto =
@@ -1116,6 +2294,9 @@ export interface StageGraphEdgeDto {
   kind: string;
   confidence: number;
   event_at_unix_nanos?: number;
+  polarity?: Polarity;
+  modality?: Modality;
+  recurrence?: Recurrence;
 }
 
 export interface StageGraphNodeDto {
@@ -1130,17 +2311,17 @@ export interface StageKeywordFieldDto {
   terms: string[];
 }
 
-export type StageKindDto = "auto_edge" | "temporal_edge" | "extractor";
+export type StageKindDto = "auto_edge" | "temporal_edge" | "extractor" | "embedding";
 
 export interface StageRecordDto {
   memory_id: string;
   kind: MemoryKindDto;
   salience: number;
-  created_at_unix_nanos: number;
-  occurred_at_unix_nanos: number;
+  ingested_at: string;
+  created_at?: CreatedAtDto;
   vector_dim: number;
   text_len: number;
-  lsn: number;
+  lsn: string;
 }
 
 /** Answers GET /v1/statements/{id}. */
@@ -1148,11 +2329,18 @@ export interface StatementDetailDto {
   statement_id: string;
   kind: string;
   subject: string;
+  subject_name: string | null;
+  subject_kind: string | null;
   predicate: string;
   object: StatementObjectDto;
+  object_name: string | null;
+  object_kind: string | null;
+  polarity: Polarity;
+  evidence: string[];
   confidence: number;
   state: string;
   event_at_unix_nanos: number;
+  event_time: string | null;
   valid_from_unix_nanos: number;
   valid_to_unix_nanos: number;
   tombstoned: boolean;
@@ -1187,7 +2375,10 @@ export type StatementValueDto =
   | { type: "float"; value: number }
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: number }
-  | { type: "blob"; value: string };
+  | { type: "blob"; value: string }
+  | { type: "time"; value: string };
+
+export type StepDirectionDto = "forward" | "reverse";
 
 export interface StoreClassBytesDto {
   records: number;
@@ -1196,16 +2387,33 @@ export interface StoreClassBytesDto {
   graph: number;
 }
 
+export type StructuralSlot =
+  | "subject"
+  | "object"
+  | "recipient"
+  | "participant"
+  | "content"
+  | "origin"
+  | "destination"
+  | "qualifiers"
+  | "about"
+  | "location"
+  | "time"
+  | "reason"
+  | "manner"
+  | "condition"
+  | "quantity";
+
 /** Answers GET /v1/subscribe (one event of the stream, not a body). */
 export interface SubscriptionEventDto {
   event_type: string;
-  memory_id: string;
-  session_id: number;
+  memory_id?: string;
+  session_id: string;
   text: string;
   kind: MemoryKindDto;
   salience: number;
   timestamp_unix_nanos: number;
-  lsn: number;
+  lsn: string;
   graph?: GraphEventDto;
   edge?: EdgeEventDto;
   stage_kind?: string;
@@ -1225,6 +2433,22 @@ export interface SupersedeStatementResponseDto {
   chain_root: string;
   version: number;
 }
+
+export type TimePointDto = { instant: string } | { civil: CivilDateTimeDto };
+
+export type TimePrecisionDto =
+  | "year"
+  | "season"
+  | "month"
+  | "week"
+  | "day"
+  | "part_of_day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "nanos"
+  | "unknown"
+  | "unknown_within_range";
 
 /** Answers DELETE /v1/entities/{id}. */
 export interface TombstoneEntityResponseDto {
@@ -1256,30 +2480,41 @@ export interface TraceItemDto {
   id: string;
 }
 
-export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation" | "unknown";
+export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation";
 
-export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout" | "unknown";
+export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout";
+
+export interface TraversalNodeDto {
+  entity_id: string;
+  name: string | null;
+  kind: string | null;
+}
 
 export interface TraversalPathDto {
   steps: TraversalStepDto[];
 }
 
-export interface TraversalStepDto {
-  relation_id: string;
+export interface TraversalStepDto extends RelationIdentityDto {
   from: string;
   to: string;
-  relation_type: string;
+  direction: StepDirectionDto;
   depth: number;
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
 }
 
 /** Answers POST /v1/entities/{id}/traverse. */
 export interface TraverseResponseDto {
   paths: TraversalPathDto[];
+  nodes: TraversalNodeDto[];
   total_paths: number;
   truncated: boolean;
 }
 
 export type TrustTierDto = "reported" | "observed" | "asserted" | "curated" | "unknown";
+
+export type UnknownReason = "rebuilding" | "unavailable";
 
 export type UnknownReasonDto = "rebuilding" | "unavailable";
 
@@ -1303,6 +2538,8 @@ export interface WhoamiDto {
   space: string;
   permissions: PermissionsDto;
 }
+
+export type Zone = { iana: string } | { offset: number } | "floating";
 
 /**
  * What each route answers with, keyed by the request that reaches it.
@@ -1329,14 +2566,21 @@ export interface BrainRouteResponses {
   "GET /v1/extractors": ListExtractorsResponseDto;
   "GET /v1/graph": GraphPageDto;
   "GET /v1/llm-credential": LlmCredentialDto;
+  "GET /v1/llm-credential/defaults": LlmProviderDefaultsDto;
   "GET /v1/memories": MemoryListPageDto;
+  "GET /v1/memories/{id}": MemoryDetailDto;
+  "GET /v1/memories/{id}/history": MemoryHistoryPageDto;
   "GET /v1/memories/{id}/inspect": MemoryInspectDto;
+  "GET /v1/memories/{id}/related": MemoryRelatedPageDto;
+  "GET /v1/memories/{id}/similar": MemorySimilarPageDto;
   "GET /v1/relations/{id}": RelationDetailDto;
   "GET /v1/schema": SchemaDto;
   "GET /v1/schemas": ListSchemasResponseDto;
   "GET /v1/sessions": ListSessionsResponseDto;
+  "GET /v1/sessions/{id}": SessionDetailDto;
   "GET /v1/spaces": ListSpacesResponseDto;
   "GET /v1/spaces/{space}/state": SpaceStateDto;
+  "GET /v1/spaces/{space}/status": SpaceStatusDto;
   "GET /v1/statements": ListStatementsResponseDto;
   "GET /v1/statements/{id}": StatementDetailDto;
   "GET /v1/statements/{id}/history": StatementHistoryResponseDto;
@@ -1351,6 +2595,9 @@ export interface BrainRouteResponses {
   "POST /v1/links": LinkResponseDto;
   "POST /v1/llm-credential/verify": LlmCredentialCheckDto;
   "POST /v1/memories": EncodeResponseDto;
+  "POST /v1/memories/{id}/reextract": MemoryReextractResponseDto;
+  "POST /v1/memories/{id}/restore": MemoryRestoreResponseDto;
+  "POST /v1/memories/{id}/supersede": MemorySupersedeResponseDto;
   "POST /v1/memories/vector": EncodeResponseDto;
   "POST /v1/plan": PlanResponseDto;
   "POST /v1/procedural/materialize": MaterializeProceduralResponseDto;

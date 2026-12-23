@@ -15,6 +15,7 @@ import {
   UnmappableContractError,
   generateResponseTypes,
   responseClosure,
+  typeName,
 } from "../../scripts/contract-types.mjs";
 
 const CONTRACT = new URL("../../../brain-sdk/contract/http-routes.json", import.meta.url);
@@ -140,18 +141,197 @@ describe("tagged unions", () => {
     expect(emitted).toContain('| { kind: "unix_nanos"; value: number }');
   });
 
-  it("refuses an untagged union carrying fields, which nothing could discriminate", () => {
+  it("tags externally by default: a unit variant is its name, a data variant an object keyed by it", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        { ThingDto: { fields: [{ name: "o", serde: {}, shape: "ReceiptDto" }] } },
+        {
+          ReceiptDto: {
+            serde: { rename_all: "snake_case" },
+            variants: [
+              { name: "NotRun" },
+              { name: "Failed", payload: "string" },
+              { name: "Completed", fields: [{ name: "rows", serde: {}, shape: "int" }] },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain(
+      'export type ReceiptDto = "not_run" | { failed: string } | { completed: { rows: number } };',
+    );
+  });
+
+  it("renders an enum that denies unknown fields as it would without, since that only governs decoding", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        { ThingDto: { fields: [{ name: "o", serde: {}, shape: "BasisDto" }] } },
+        {
+          BasisDto: {
+            serde: { deny_unknown_fields: true, rename_all: "snake_case", tag: "kind" },
+            variants: [
+              { name: "Stated", fields: [{ name: "id", serde: {}, shape: "string" }] },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain('export type BasisDto = { kind: "stated"; id: string };');
+  });
+
+  it("drops the variant name when untagged: a payload is itself, fields an object", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        {
+          ThingDto: { fields: [{ name: "o", serde: {}, shape: "IdentityDto" }] },
+          RelationDto: { fields: [{ name: "relation_id", serde: {}, shape: "string" }] },
+        },
+        {
+          IdentityDto: {
+            serde: { untagged: true },
+            variants: [
+              { name: "Relation", payload: "RelationDto" },
+              {
+                name: "Display",
+                fields: [{ name: "label", serde: {}, shape: "string" }],
+              },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain(
+      "export type IdentityDto = RelationDto | { label: string };",
+    );
+  });
+
+  it("refuses an internally tagged newtype variant, whose keys it would have to merge", () => {
     expect(() =>
       generateResponseTypes(
         contractOf(
           { ThingDto: { fields: [{ name: "o", serde: {}, shape: "ObjectDto" }] } },
           {
             ObjectDto: {
-              serde: {},
-              variants: [{ name: "Entity", fields: [{ name: "id", shape: "string" }] }],
+              serde: { tag: "kind" },
+              variants: [{ name: "Entity", payload: "string" }],
             },
           },
         ),
+      ),
+    ).toThrow(UnmappableContractError);
+  });
+});
+
+describe("generic instances, flattened enums and resolved adapters", () => {
+  it("spells a generic instance as one TypeScript name, everywhere it is named", () => {
+    const emitted = generateResponseTypes(
+      contractOf({
+        ThingDto: {
+          fields: [
+            { name: "rows", serde: {}, shape: "ReceiptRows<AdmissionDiagnostic>" },
+          ],
+        },
+        "ReceiptRows<AdmissionDiagnostic>": {
+          fields: [{ name: "total", serde: {}, shape: "int" }],
+        },
+      }),
+    );
+    expect(typeName("ReceiptRows<AdmissionDiagnostic>")).toBe(
+      "ReceiptRowsOfAdmissionDiagnostic",
+    );
+    expect(typeName("InspectPageDto<int>")).toBe("InspectPageDtoOfInt");
+    expect(typeName("Pair<A, B<C>>")).toBe("PairOfAAndBOfC");
+    expect(emitted).toContain("export interface ReceiptRowsOfAdmissionDiagnostic {");
+    expect(emitted).toContain("rows: ReceiptRowsOfAdmissionDiagnostic;");
+    expect(emitted).not.toContain("<AdmissionDiagnostic>");
+  });
+
+  it("spells a struct flattening an enum as an intersection with the enum's union", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        {
+          ThingDto: {
+            fields: [
+              { name: "from_id", serde: {}, shape: "string" },
+              { name: "identity", serde: { flatten: true }, shape: "IdentityDto" },
+            ],
+          },
+        },
+        {
+          IdentityDto: {
+            serde: { untagged: true },
+            variants: [
+              {
+                name: "Display",
+                fields: [{ name: "label", serde: {}, shape: "string" }],
+              },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain(
+      "export type ThingDto = {\n  from_id: string;\n} & IdentityDto;",
+    );
+  });
+
+  it("refuses to flatten an enum with a variant that is not an object", () => {
+    expect(() =>
+      generateResponseTypes(
+        contractOf(
+          {
+            ThingDto: {
+              fields: [{ name: "state", serde: { flatten: true }, shape: "StateDto" }],
+            },
+          },
+          { StateDto: { serde: {}, variants: [{ name: "Open" }] } },
+        ),
+      ),
+    ).toThrow(UnmappableContractError);
+  });
+
+  it("takes the shape the manifest states for a resolved adapter, and ignores decode-only ones", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        {
+          ThingDto: {
+            fields: [
+              { name: "at", serde: { with: "TimeDto" }, shape: "TimeDto" },
+              {
+                name: "path",
+                serde: { deserialize_with: "diagnostic_path" },
+                shape: "opt(string)",
+              },
+            ],
+          },
+        },
+        {
+          TimeDto: {
+            serde: { remote: "Time", rename_all: "snake_case" },
+            variants: [
+              {
+                name: "Instant",
+                payload: "string",
+                payload_serde: { serialize_with: "serialize_nanos" },
+              },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain("at: TimeDto;");
+    expect(emitted).toContain("path: string | null;");
+    expect(emitted).toContain("export type TimeDto = { instant: string };");
+  });
+
+  it("refuses a serializer whose output the manifest does not state", () => {
+    expect(() =>
+      generateResponseTypes(
+        contractOf({
+          ThingDto: {
+            fields: [{ name: "n", serde: { serialize_with: "to_hex" }, shape: "string" }],
+          },
+        }),
       ),
     ).toThrow(UnmappableContractError);
   });
@@ -173,13 +353,17 @@ describe("the committed file against the contract", () => {
     const closure = responseClosure(contract);
     const emitted = readFileSync(GENERATED, "utf8");
     for (const name of closure) {
-      expect(emitted).toMatch(new RegExp(`^export (interface|type) ${name}\\b`, "m"));
+      expect(emitted).toMatch(
+        new RegExp(`^export (interface|type) ${typeName(name)}\\b`, "m"),
+      );
     }
     // Request bodies and query strings are hand-written; a generated copy of
     // one would be a second authority over the same wire fields.
     for (const name of Object.keys(contract.dtos)) {
       if (closure.has(name)) continue;
-      expect(emitted).not.toMatch(new RegExp(`^export (interface|type) ${name}\\b`, "m"));
+      expect(emitted).not.toMatch(
+        new RegExp(`^export (interface|type) ${typeName(name)}\\b`, "m"),
+      );
     }
   });
 

@@ -29,15 +29,34 @@ const PRIMITIVES = new Map([
 ]);
 
 /** serde attributes this generator understands. One it does not is a contract
- *  statement being ignored, so it stops instead. */
+ *  statement being ignored, so it stops instead. `default` and
+ *  `deserialize_with` govern only what the edge accepts; the emitted response
+ *  form is unchanged by them. */
 const KNOWN_FIELD_SERDE = new Set([
   "default",
+  "deserialize_with",
   "flatten",
   "rename",
   "skip_serializing_if",
 ]);
 
-const KNOWN_ENUM_SERDE = new Set(["tag", "rename_all"]);
+/** Serializers whose output the manifest already states as the field's shape,
+ *  keyed by serializer, with that shape. A `with` adapter is resolved the same
+ *  way: the manifest names the adapter as the shape. */
+const RESOLVED_SERIALIZERS = new Map([["serialize_nanos", "string"]]);
+
+/** `remote` names the foreign type a derive stands in for; the variants listed
+ *  are the stand-in's, so the JSON is theirs. `untagged` drops the variant name
+ *  from the JSON. With neither `tag` nor `untagged`, serde tags externally: the
+ *  variant name is the key, or the whole value for a unit variant.
+ *  `deny_unknown_fields` governs only what the edge accepts. */
+const KNOWN_ENUM_SERDE = new Set([
+  "deny_unknown_fields",
+  "tag",
+  "rename_all",
+  "remote",
+  "untagged",
+]);
 
 const RENAME_ALL = new Map([
   ["snake_case", (s) => s.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase()],
@@ -72,6 +91,43 @@ const BORROWED_BY_NAME = new Map(
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
+/** The arguments of a generic instance, split at its top-level commas. */
+function typeArguments(text) {
+  const args = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "<") depth += 1;
+    else if (char === ">") depth -= 1;
+    else if (char === "," && depth === 0) {
+      args.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  args.push(text.slice(start).trim());
+  return args;
+}
+
+/**
+ * The TypeScript name for a contract type name. The manifest names each generic
+ * instance it reaches, `ReceiptRows<AdmissionDiagnostic>`; TypeScript spells
+ * that instance `ReceiptRowsOfAdmissionDiagnostic`, and `A<B, C>` as `AOfBAndC`.
+ */
+export function typeName(name) {
+  if (IDENTIFIER.test(name)) return name;
+  const generic = /^([A-Za-z_][A-Za-z0-9_]*)<(.+)>$/.exec(name);
+  if (generic === null) {
+    throw new UnmappableContractError(
+      `\`${name}\` is not a name TypeScript can spell, and no rule maps it to one.`,
+    );
+  }
+  const args = typeArguments(generic[2]).map((arg) =>
+    PRIMITIVES.has(arg) ? arg.charAt(0).toUpperCase() + arg.slice(1) : typeName(arg),
+  );
+  return `${generic[1]}Of${args.join("And")}`;
+}
+
 /** Biome's configured line width; the generator wraps the same way it would,
  *  so a refresh never leaves `biome check` with something to fix. */
 const LINE_WIDTH = 90;
@@ -89,12 +145,17 @@ function baseName(shape) {
   return PRIMITIVES.has(shape) ? undefined : shape;
 }
 
-function fieldsOf(contract, name) {
+/** Every shape a DTO or enum carries: its fields, and each variant's fields or
+ *  payload. Undefined when the contract defines neither under that name. */
+function shapesOf(contract, name) {
   const dto = contract.dtos[name];
-  if (dto !== undefined) return dto.fields ?? [];
+  if (dto !== undefined) return (dto.fields ?? []).map((field) => field.shape);
   const union = contract.enums[name];
   if (union !== undefined) {
-    return union.variants.flatMap((variant) => variant.fields ?? []);
+    return union.variants.flatMap((variant) => [
+      ...(variant.fields ?? []).map((field) => field.shape),
+      ...(variant.payload === undefined ? [] : [variant.payload]),
+    ]);
   }
   return undefined;
 }
@@ -124,14 +185,14 @@ export function responseClosure(contract) {
     }
     if (reached.has(name)) continue;
     reached.add(name);
-    const fields = fieldsOf(contract, name);
-    if (fields === undefined) {
+    const shapes = shapesOf(contract, name);
+    if (shapes === undefined) {
       throw new UnmappableContractError(
         `A response can reach \`${name}\`, but the contract defines neither a DTO nor an enum for it — and a shape wrapper this generator does not know reads as a type name. Teach scripts/contract-types.mjs what it means rather than letting it through.`,
       );
     }
-    for (const field of fields) {
-      const base = baseName(field.shape);
+    for (const shape of shapes) {
+      const base = baseName(shape);
       if (base !== undefined) pending.push(base);
     }
   }
@@ -154,7 +215,7 @@ function tsType(contract, shape, where) {
   if (optional !== undefined) return `${tsType(contract, optional, where)} | null`;
 
   if (contract.dtos[shape] !== undefined || contract.enums[shape] !== undefined) {
-    return shape;
+    return typeName(shape);
   }
   const borrowed = BORROWED.get(shape);
   if (borrowed !== undefined) return borrowed.name;
@@ -167,34 +228,70 @@ function key(name) {
   return IDENTIFIER.test(name) ? name : JSON.stringify(name);
 }
 
+/** Refuses a serde attribute that changes the wire in a way the manifest's
+ *  shape does not already state. */
+function checkSerde(where, serde, shape) {
+  for (const [attribute, value] of Object.entries(serde)) {
+    if (KNOWN_FIELD_SERDE.has(attribute)) continue;
+    if (attribute === "with" && value === shape) continue;
+    if (attribute === "serialize_with" && RESOLVED_SERIALIZERS.get(value) === shape) {
+      continue;
+    }
+    throw new UnmappableContractError(
+      `${where}: unhandled serde attribute \`${attribute}\`. It changes what the wire carries, so the mapping has to account for it.`,
+    );
+  }
+}
+
 /**
- * One field, in the form the wire actually takes.
+ * One field, in the form the wire actually takes, as the key it is written
+ * under and its type.
  *
  * `skip_serializing_if` is the whole distinction: with it the key is omitted
  * when there is no value, and without it the key is present carrying `null`.
  * Collapsing the two would erase a difference brain-edge spells deliberately.
  */
-function renderField(contract, dtoName, field) {
+function fieldMember(contract, owner, field) {
   const serde = field.serde ?? {};
-  for (const attribute of Object.keys(serde)) {
-    if (!KNOWN_FIELD_SERDE.has(attribute)) {
-      throw new UnmappableContractError(
-        `${dtoName}.${field.name}: unhandled serde attribute \`${attribute}\`. It changes what the wire carries, so the mapping has to account for it.`,
-      );
-    }
-  }
+  const where = `${owner}.${field.name}`;
+  checkSerde(where, serde, field.shape);
 
-  const where = `${dtoName}.${field.name}`;
-  const name = serde.rename ?? field.name;
+  const name = key(serde.rename ?? field.name);
   const omitted = serde.skip_serializing_if !== undefined;
   const optional = unwrap(field.shape, "opt");
 
   if (optional !== undefined) {
     const inner = tsType(contract, optional, where);
-    return omitted ? `${key(name)}?: ${inner};` : `${key(name)}: ${inner} | null;`;
+    return omitted
+      ? { head: `${name}?`, type: inner }
+      : { head: name, type: `${inner} | null` };
   }
   const rendered = tsType(contract, field.shape, where);
-  return omitted ? `${key(name)}?: ${rendered};` : `${key(name)}: ${rendered};`;
+  return { head: omitted ? `${name}?` : name, type: rendered };
+}
+
+/** A member's type on one line. */
+function inlineType(type) {
+  if (typeof type === "string") return type;
+  const members = type.map(({ head, type: inner }) => `${head}: ${inlineType(inner)}`);
+  return `{ ${members.join("; ")} }`;
+}
+
+/**
+ * A type as biome lays it out: on one line when `lead` columns of text before
+ * it and `trail` after it leave room, otherwise one member per line at
+ * `indent`, closing at `closing`.
+ */
+function layoutType(type, lead, trail, indent, closing) {
+  const inline = inlineType(type);
+  if (typeof type === "string" || lead + inline.length + trail <= LINE_WIDTH) {
+    return inline;
+  }
+  const lines = type.map(({ head, type: inner }) => {
+    const prefix = `${indent}${head}: `;
+    return `${prefix}${layoutType(inner, prefix.length, 1, `${indent}  `, indent)};`;
+  });
+  return ["{", ...lines, `${closing}}`].join("\n");
 }
 
 function docComment(lines, indent = "") {
@@ -207,41 +304,115 @@ function docComment(lines, indent = "") {
   ];
 }
 
+/** Whether every variant of an enum serializes to a JSON object, which is what
+ *  serde needs to merge its keys into a flattening struct. */
+function flattensToObject(contract, union) {
+  const serde = union.serde ?? {};
+  return union.variants.every((variant) => {
+    if (variant.payload !== undefined) {
+      return serde.tag === undefined && contract.dtos[variant.payload] !== undefined;
+    }
+    return (variant.fields ?? []).length > 0 || serde.tag !== undefined;
+  });
+}
+
+/**
+ * A struct's JSON. A flattened DTO is merged in by `extends`; a flattened enum
+ * merges one variant's keys, so a struct flattening one is spelled as an
+ * intersection with the enum's union.
+ */
 function renderDto(contract, name, doc) {
+  const tsName = typeName(name);
   const fields = contract.dtos[name].fields ?? [];
   const flattened = [];
+  let flattensEnum = false;
   const own = [];
   for (const field of fields) {
     const serde = field.serde ?? {};
     if (serde.flatten === true) {
       const base = baseName(field.shape);
-      if (base === undefined || contract.dtos[base] === undefined) {
-        throw new UnmappableContractError(
-          `${name}.${field.name} is flattened but its shape \`${field.shape}\` is not a DTO, so there are no keys to merge in.`,
-        );
-      }
       if (base !== field.shape) {
         throw new UnmappableContractError(
-          `${name}.${field.name} flattens \`${field.shape}\`; only a bare DTO can be flattened into an object.`,
+          `${name}.${field.name} flattens \`${field.shape}\`; only a bare DTO or enum can be flattened into an object.`,
         );
       }
-      flattened.push(base);
+      const union = contract.enums[base];
+      if (union !== undefined) {
+        if (!flattensToObject(contract, union)) {
+          throw new UnmappableContractError(
+            `${name}.${field.name} flattens \`${base}\`, and a variant of it is not a JSON object, so there are no keys to merge in.`,
+          );
+        }
+        flattensEnum = true;
+      } else if (contract.dtos[base] === undefined) {
+        throw new UnmappableContractError(
+          `${name}.${field.name} is flattened but its shape \`${field.shape}\` is neither a DTO nor an enum, so there are no keys to merge in.`,
+        );
+      }
+      flattened.push(typeName(base));
       continue;
     }
-    own.push(renderField(contract, name, field));
+    const { head, type } = fieldMember(contract, name, field);
+    own.push(`${head}: ${type};`);
   }
 
+  if (flattensEnum) {
+    const body = own.length === 0 ? [] : ["{", ...own.map((line) => `  ${line}`), "}"];
+    const parts = [body.join("\n"), ...flattened].filter((part) => part !== "");
+    return [...docComment(doc), `export type ${tsName} = ${parts.join(" & ")};`];
+  }
   const head =
     flattened.length === 0
-      ? `export interface ${name} {`
-      : `export interface ${name} extends ${flattened.join(", ")} {`;
+      ? `export interface ${tsName} {`
+      : `export interface ${tsName} extends ${flattened.join(", ")} {`;
   if (own.length === 0 && flattened.length === 0) {
-    return [...docComment(doc), `export type ${name} = Record<string, never>;`];
+    return [...docComment(doc), `export type ${tsName} = Record<string, never>;`];
   }
   return [...docComment(doc), head, ...own.map((line) => `  ${line}`), "}"];
 }
 
+/**
+ * One variant's JSON, by serde's three taggings:
+ *
+ *   internal (`tag`)  unit `{ tag: "x" }`, struct `{ tag: "x"; ...fields }`
+ *   external          unit `"x"`, newtype `{ x: Payload }`, struct `{ x: { ...fields } }`
+ *   untagged          unit `null`, newtype `Payload`, struct `{ ...fields }`
+ */
+function variantType(contract, name, serde, rename, variant) {
+  const where = `${name}::${variant.name}`;
+  const wireName = rename(variant.name);
+  const fields = variant.fields ?? [];
+  let payload;
+  if (variant.payload !== undefined) {
+    if (fields.length > 0) {
+      throw new UnmappableContractError(
+        `${where} carries both fields and a payload, which no Rust variant can.`,
+      );
+    }
+    checkSerde(where, variant.payload_serde ?? {}, variant.payload);
+    payload = tsType(contract, variant.payload, where);
+  }
+  const members = fields.map((field) => fieldMember(contract, where, field));
+
+  if (serde.untagged === true) {
+    if (payload !== undefined) return payload;
+    return fields.length === 0 ? "null" : members;
+  }
+  if (serde.tag !== undefined) {
+    if (payload !== undefined) {
+      throw new UnmappableContractError(
+        `${where}: an internally tagged newtype variant merges its payload's keys with the tag, which this generator does not spell.`,
+      );
+    }
+    return [{ head: key(serde.tag), type: JSON.stringify(wireName) }, ...members];
+  }
+  if (payload !== undefined) return [{ head: key(wireName), type: payload }];
+  if (fields.length === 0) return JSON.stringify(wireName);
+  return [{ head: key(wireName), type: members }];
+}
+
 function renderEnum(contract, name, doc) {
+  const tsName = typeName(name);
   const union = contract.enums[name];
   const serde = union.serde ?? {};
   for (const attribute of Object.keys(serde)) {
@@ -251,6 +422,11 @@ function renderEnum(contract, name, doc) {
       );
     }
   }
+  if (serde.untagged === true && serde.tag !== undefined) {
+    throw new UnmappableContractError(
+      `${name} is both untagged and tagged by \`${serde.tag}\`; serde refuses that.`,
+    );
+  }
   const rename =
     serde.rename_all === undefined ? (s) => s : RENAME_ALL.get(serde.rename_all);
   if (rename === undefined) {
@@ -259,42 +435,18 @@ function renderEnum(contract, name, doc) {
     );
   }
 
-  if (serde.tag === undefined) {
-    const withFields = union.variants.filter(
-      (variant) => (variant.fields ?? []).length > 0,
-    );
-    if (withFields.length > 0) {
-      throw new UnmappableContractError(
-        `${name}: variants carry fields but the enum is untagged, so nothing in the JSON says which variant it is.`,
-      );
-    }
-    const names = union.variants.map((variant) => JSON.stringify(rename(variant.name)));
-    const inline = `export type ${name} = ${names.join(" | ")};`;
-    if (inline.length <= LINE_WIDTH) return [...docComment(doc), inline];
-    const members = names.map((member) => `  | ${member}`);
-    return [...docComment(doc), `export type ${name} =`, ...members].map(
-      (line, i, all) => (i === all.length - 1 ? `${line};` : line),
-    );
-  }
-
-  const last = union.variants.length - 1;
-  const variants = union.variants.map((variant, index) => {
-    const members = [
-      `${key(serde.tag)}: ${JSON.stringify(rename(variant.name))};`,
-      ...(variant.fields ?? []).map((field) =>
-        renderField(contract, `${name}::${variant.name}`, field),
-      ),
-    ];
-    const terminator = index === last ? ";" : "";
-    const inline = `  | { ${members.join(" ").replace(/;$/, "")} }${terminator}`;
-    if (inline.length <= LINE_WIDTH) return inline;
-    return [
-      "  | {",
-      ...members.map((member) => `      ${member}`),
-      `    }${terminator}`,
-    ].join("\n");
+  const variants = union.variants.map((variant) =>
+    variantType(contract, name, serde, rename, variant),
+  );
+  const inline = `export type ${tsName} = ${variants.map(inlineType).join(" | ")};`;
+  if (inline.length <= LINE_WIDTH) return [...docComment(doc), inline];
+  const last = variants.length - 1;
+  const arms = variants.map((variant, index) => {
+    const trail = index === last ? 1 : 0;
+    const laid = layoutType(variant, 4, trail, "      ", "    ");
+    return `  | ${laid}${index === last ? ";" : ""}`;
   });
-  return [...docComment(doc), `export type ${name} =`, ...variants];
+  return [...docComment(doc), `export type ${tsName} =`, ...arms];
 }
 
 /** Routes, grouped by the type each one answers with. */
@@ -351,7 +503,20 @@ export function generateResponseTypes(contract) {
     );
   }
 
-  const emitted = [...responseClosure(contract)].sort((a, b) => a.localeCompare(b));
+  const spelled = new Map();
+  for (const name of responseClosure(contract)) {
+    const tsName = typeName(name);
+    const other = spelled.get(tsName);
+    if (other !== undefined) {
+      throw new UnmappableContractError(
+        `\`${other}\` and \`${name}\` would both be spelled \`${tsName}\` in TypeScript.`,
+      );
+    }
+    spelled.set(tsName, name);
+  }
+  const emitted = [...spelled.keys()]
+    .sort((a, b) => a.localeCompare(b))
+    .map((tsName) => spelled.get(tsName));
   const docs = routeDocs(contract);
   const blocks = [];
   for (const name of emitted) {
@@ -383,7 +548,10 @@ export function generateResponseTypes(contract) {
   }
 
   const routeMap = contract.routes
-    .map((route) => `  ${key(`${route.method} ${route.path}`)}: ${route.response};`)
+    .map((route) => {
+      const request = key(`${route.method} ${route.path}`);
+      return `  ${request}: ${typeName(route.response)};`;
+    })
     .sort((a, b) => a.localeCompare(b));
 
   blocks.push(
