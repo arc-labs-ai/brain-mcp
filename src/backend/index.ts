@@ -34,6 +34,7 @@ import {
   type StatementValue,
 } from "@brain-db/sdk/http";
 import { z } from "zod";
+import { brainClientHeader } from "../client-identity.js";
 import type { Config } from "../config/index.js";
 import type {
   MemoryInspectDto,
@@ -566,6 +567,7 @@ export interface BackendOptions {
 
 export class BrainBackend {
   private client: BrainHttpClient | undefined;
+  private clientName: () => string | undefined = () => undefined;
 
   /**
    * @param cfg   Process-wide settings: where the backend is, how long to wait.
@@ -584,6 +586,16 @@ export class BrainBackend {
   ) {}
 
   /**
+   * Name the MCP client this backend serves, for `X-Brain-Client`. Read when
+   * the SDK client is built, on the first tool call, which follows
+   * `initialize`; a session that never initialized here (a stateless HTTP
+   * request) names no host app.
+   */
+  nameClient(clientName: () => string | undefined): void {
+    this.clientName = clientName;
+  }
+
+  /**
    * The SDK client for this caller, built on first use so a malformed scope
    * header or credential is refused by the tool call that needs it, through
    * the same error path as any other refusal.
@@ -595,6 +607,7 @@ export class BrainBackend {
         baseUrl: this.cfg.backendUrl,
         timeoutMs: this.cfg.requestTimeoutMs,
         retry: NO_HTTP_RETRY,
+        client: brainClientHeader(this.clientName()),
         ...(this.scope.space === undefined ? {} : { space: this.scope.space }),
         ...(this.scope.subject === undefined ? {} : { subject: this.scope.subject }),
         ...(this.options.userAgent === undefined

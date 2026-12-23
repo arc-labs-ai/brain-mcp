@@ -372,6 +372,8 @@ every backend call. On stdio they come from `BRAIN_SPACE` and `BRAIN_SUBJECT`.
 `create_statement` takes `end_user_subject` to file one write under a
 different end user.
 
+Every backend call also sends `X-Brain-Client: brain-mcp/<version>`, plus a host-app token (`claude-code`, `claude-desktop`, `cursor`, `codex`, `windsurf`, `vscode`, `zed`) when the MCP client that initialized the session is a known app; a stateless HTTP call never sees `initialize`, so it names no host app. The format is the one every Brain client sends: `<client>/<version>[ <host-app>]`, printable ASCII, at most 64 bytes.
+
 ```json
 {
   "mcpServers": {

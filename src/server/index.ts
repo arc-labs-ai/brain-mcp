@@ -53,6 +53,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { BrainBackend } from "../backend/index.js";
+import { PACKAGE_VERSION } from "../client-identity.js";
 import type { CallLog } from "./log.js";
 import { type ToolDefinition, serveTools } from "./surface.js";
 import { cognitiveTools } from "./tools/cognitive.js";
@@ -66,12 +67,8 @@ import { schemaTools } from "./tools/schema.js";
 import { workspaceTools } from "./tools/workspace.js";
 
 export const SERVER_NAME = "brain-mcp";
-// Reported to the client as `serverInfo.version` on initialize, so it has to
-// track package.json. It is hand-written rather than imported because the
-// published layout puts package.json outside dist/; release-please stamps it
-// via the annotation, which is why this file is in `extra-files`. It had
-// already drifted once -- 0.1.1 shipped reporting 0.1.0.
-export const SERVER_VERSION = "0.4.3"; // x-release-please-version
+/** Reported to the client as `serverInfo.version` on initialize. */
+export const SERVER_VERSION = PACKAGE_VERSION;
 
 /**
  * Whether this process's environment belongs to the user.
@@ -114,6 +111,7 @@ const LOCAL_TOOLS: readonly ToolDefinition[] = [...HOSTED_TOOLS, ...localKeyTool
  */
 export function buildServer(backend: BrainBackend, opts: ServerOptions): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  backend.nameClient(() => server.server.getClientVersion()?.name);
   serveTools(
     server,
     opts.readsLocalEnvironment ? LOCAL_TOOLS : HOSTED_TOOLS,

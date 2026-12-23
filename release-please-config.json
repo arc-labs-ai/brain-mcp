@@ -7,7 +7,6 @@
       "bump-patch-for-minor-pre-major": true,
       "package-name": "@brain-db/mcp",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["src/server/index.ts"],
       "include-component-in-tag": false,
       "include-v-in-tag": true,
       "changelog-sections": [

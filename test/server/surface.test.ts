@@ -35,11 +35,7 @@ async function connectedClientWithBackend(backend: BrainBackend): Promise<Client
 describe("brain-mcp server", () => {
   /**
    * `serverInfo.version` is what a client reports as the server it is talking
-   * to, and it is hand-written in src/server/index.ts because the published
-   * layout puts package.json outside dist/. It silently drifted once already:
-   * 0.1.1 shipped announcing 0.1.0. release-please stamps it through the
-   * `x-release-please-version` annotation; this fails if that ever stops
-   * happening, rather than leaving a client to believe the wrong version.
+   * to. It is read from package.json, so it is the version that shipped.
    */
   it("announces the version in package.json", async () => {
     const pkg = JSON.parse(
@@ -305,7 +301,7 @@ describe("brain-mcp server", () => {
 
   it("normalizes uppercase memory edge kinds before calling the backend", async () => {
     const link = vi.fn().mockResolvedValue({ linked: true });
-    const backend = { link } as unknown as BrainBackend;
+    const backend = { link, nameClient: vi.fn() } as unknown as BrainBackend;
     const client = await connectedClientWithBackend(backend);
 
     const response = await client.callTool({
