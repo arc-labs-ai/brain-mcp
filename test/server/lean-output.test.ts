@@ -473,98 +473,119 @@ describe("read results are brief by default", () => {
     ]);
   });
 
-  it("recall lists sets by holder and readings, members with occurrences, total only when cut", async () => {
-    const occurrence = { memory_id: HIT_ID, session_ordinal: 0, at_unix_nanos: 1 };
-    const hit = { type: "hit", rank: 0 } as const;
-    sets = [
-      {
-        holder: ANA,
-        spans: [
-          {
-            readings: [
-              { label: "visited", kind: "relation" },
-              { label: "city", kind: "class" },
-            ],
-            relaxed: false,
-            occurrences: { occurrences: 3, open_ended: 0, possibly_restated: 0 },
-          },
-          { readings: [{ label: "visited", kind: "relation" }], relaxed: true },
-        ],
-        members: [
-          {
-            claim: claim("visited", literal("Lisbon")),
-            role: "object",
-            occurrences: [occurrence],
-            occurrence_total: 2,
-            evidence: hit,
-          },
-          {
-            claim: claim("visited", literal("Porto"), { polarity: "negative" }),
-            role: "object",
-            occurrences: [occurrence],
-            occurrence_total: 1,
-            evidence: { type: "quote", memory_id: HIT_ID, text: "not Porto" },
-          },
-        ],
-        total: 9,
-        truncation: "budget",
-      },
-      {
-        holder: { id: "e-x", name: null, kind: null },
-        spans: [{ readings: [{ label: "pet", kind: "class" }], relaxed: false }],
-        members: [
-          {
-            claim: claim("has", literal("a cat")),
-            role: "object",
-            occurrences: [occurrence],
-            occurrence_total: 1,
-            evidence: hit,
-          },
-        ],
-        total: 1,
-        truncation: null,
-      },
-      {
-        holder: { id: "e-lisbon", name: "Lisbon", kind: "place" },
-        spans: [
-          { readings: [{ label: "visited", kind: "relation_of" }], relaxed: false },
-        ],
-        members: [
-          {
-            claim: claim("visited", {
-              type: "entity",
-              entity: { id: "e-lisbon", name: "Lisbon", kind: "place" },
-              classes: [],
-            }),
-            role: "subject",
-            occurrences: [occurrence],
-            occurrence_total: 1,
-            evidence: hit,
-          },
-        ],
-        total: 1,
-        truncation: null,
-      },
-    ];
-    const { json } = await call("recall", { query: "where has Ana been" });
-    expect(json.sets).toEqual([
-      {
-        holder: "Ana",
-        readings: ["visited", "city"],
-        members: [
-          { value: "Lisbon", occurrences: 2 },
-          { value: "not Porto", occurrences: 1 },
-        ],
-        total: 9,
-      },
-      { holder: "e-x", readings: ["pet"], members: [{ value: "a cat", occurrences: 1 }] },
-      {
-        holder: "Lisbon",
-        readings: ["visited"],
-        members: [{ value: "Ana", occurrences: 1 }],
-      },
-    ]);
-  });
+  it.each([
+    {
+      cut: "budget",
+      truncation: "budget",
+      total: 9,
+      summary: { truncation: "budget", total: 9 },
+    },
+    {
+      cut: "deadline",
+      truncation: "deadline",
+      total: 9,
+      summary: { truncation: "deadline", total_at_least: 9 },
+    },
+    { cut: "uncut", truncation: null, total: 2, summary: {} },
+  ] as const)(
+    "recall lists sets with $cut truncation metadata",
+    async ({ truncation, total, summary }) => {
+      const occurrence = { memory_id: HIT_ID, session_ordinal: 0, at_unix_nanos: 1 };
+      const hit = { type: "hit", rank: 0 } as const;
+      sets = [
+        {
+          holder: ANA,
+          spans: [
+            {
+              readings: [
+                { label: "visited", kind: "relation" },
+                { label: "city", kind: "class" },
+              ],
+              relaxed: false,
+              occurrences: { occurrences: 3, open_ended: 0, possibly_restated: 0 },
+            },
+            { readings: [{ label: "visited", kind: "relation" }], relaxed: true },
+          ],
+          members: [
+            {
+              claim: claim("visited", literal("Lisbon")),
+              role: "object",
+              occurrences: [occurrence, { ...occurrence, session_ordinal: 1 }],
+              occurrence_total: 2,
+              evidence: hit,
+            },
+            {
+              claim: claim("visited", literal("Porto"), { polarity: "negative" }),
+              role: "object",
+              occurrences: [occurrence],
+              occurrence_total: 1,
+              evidence: { type: "quote", memory_id: HIT_ID, text: "not Porto" },
+            },
+          ],
+          total,
+          truncation,
+        },
+        {
+          holder: { id: "e-x", name: null, kind: null },
+          spans: [{ readings: [{ label: "pet", kind: "class" }], relaxed: false }],
+          members: [
+            {
+              claim: claim("has", literal("a cat")),
+              role: "object",
+              occurrences: [occurrence],
+              occurrence_total: 1,
+              evidence: hit,
+            },
+          ],
+          total: 1,
+          truncation: null,
+        },
+        {
+          holder: { id: "e-lisbon", name: "Lisbon", kind: "place" },
+          spans: [
+            { readings: [{ label: "visited", kind: "relation_of" }], relaxed: false },
+          ],
+          members: [
+            {
+              claim: claim("visited", {
+                type: "entity",
+                entity: { id: "e-lisbon", name: "Lisbon", kind: "place" },
+                classes: [],
+              }),
+              role: "subject",
+              occurrences: [occurrence],
+              occurrence_total: 1,
+              evidence: hit,
+            },
+          ],
+          total: 1,
+          truncation: null,
+        },
+      ];
+      const { json } = await call("recall", { query: "where has Ana been" });
+      expect(json.sets).toEqual([
+        {
+          holder: "Ana",
+          readings: ["visited", "city"],
+          members: [
+            { value: "Lisbon", occurrences: 2 },
+            { value: "not Porto", occurrences: 1 },
+          ],
+          ...summary,
+        },
+        {
+          holder: "e-x",
+          readings: ["pet"],
+          members: [{ value: "a cat", occurrences: 1 }],
+        },
+        {
+          holder: "Lisbon",
+          readings: ["visited"],
+          members: [{ value: "Ana", occurrences: 1 }],
+        },
+      ]);
+    },
+  );
 
   it("recall dates a hit by its source's creation time at its precision, and names its creator", async () => {
     hits = [

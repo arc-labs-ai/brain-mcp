@@ -208,11 +208,13 @@ Brief `claims` on a hit lists at most four distinct claims as
 the source denies it, and the brackets carry a modality other than `actual`, a
 currency other than `current` (`ended`, `superseded`, `contested`) and the
 event day. Brief `sets` lists what one holder has under the readings a cue
-bound as `{holder, readings, members, total?}`: `readings` are the distinct
+bound as `{holder, readings, members, truncation?, total?, total_at_least?}`: `readings` are the distinct
 reading labels across the set's spans, and each member is
 `{value, occurrences}`, its value (or the claim's holder when the set's holder
-is the claim's object) and how many occurrences cite it. `total` appears only
-when the server listed fewer members or occurrences than the set holds. Use
+is the claim's object) and how many occurrences cite it. A set the server cut
+carries `truncation`: `"budget"` with `total`, the exact member count, or
+`"deadline"` with `total_at_least`, a lower bound on it. An uncut set has none
+of the three. Use
 `detail: "full"` for the HTTP shapes: each hit's `claims` (at most six, each
 with `holder`, `subject_text`, `relation {class, label[, cardinality]}`,
 `value {type: entity|literal|quantity|time}`, `polarity`, `modality`, `kind`,

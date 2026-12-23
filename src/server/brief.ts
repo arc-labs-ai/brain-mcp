@@ -259,9 +259,11 @@ function setReadings(spans: readonly unknown[]): string[] {
 }
 
 /**
- * One set: who holds it, the readings its spans bound, and its members with
- * their occurrence counts; `total` only when the server listed fewer members
- * or occurrences than it holds.
+ * One set describes its holder, the readings bounded by its spans, and its
+ * members with their occurrence counts. A set with `truncation: "budget"`
+ * carries the exact `total`. A set with `truncation: "deadline"` carries
+ * `total_at_least`, a lower bound on the member count. An uncut set omits
+ * `truncation`, `total`, and `total_at_least`.
  */
 function recallSet(value: unknown): Row {
   const s = row(value);
@@ -271,7 +273,9 @@ function recallSet(value: unknown): Row {
     members: rows(s.members)
       .map(setMember)
       .filter((m): m is Row => m !== undefined),
-    total: s.truncation !== null && s.truncation !== undefined ? s.total : undefined,
+    truncation: s.truncation,
+    total: s.truncation === "budget" ? s.total : undefined,
+    total_at_least: s.truncation === "deadline" ? s.total : undefined,
   });
 }
 

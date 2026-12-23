@@ -293,7 +293,9 @@ export const memoryTools: readonly ToolDefinition[] = [
         "When present, `claims` lists up to four per entry as " +
         "`holder · relation · value [qualifiers]`, and `sets` lists what one holder " +
         "has under the readings a cue bound, each member with its occurrence " +
-        "count (`total` when cut). " +
+        'count. A cut set carries `truncation`: `"budget"` with the exact ' +
+        'member `total`, or `"deadline"` with `total_at_least`, a lower bound; ' +
+        "an uncut set has none of the three. " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
         "than returned; raise `max_results`. To browse, `list_memories`.",
       inputSchema: {
