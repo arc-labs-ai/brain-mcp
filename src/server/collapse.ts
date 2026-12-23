@@ -84,7 +84,7 @@ export function cosine(
 export interface FoldableHit {
   memory_id: string;
   text: string;
-  created_at_unix_nanos?: unknown;
+  ingested_at?: unknown;
 }
 
 /** One entry of a folded answer, with members ordered from the retained hit. */
@@ -94,9 +94,9 @@ export interface Folded<T> {
   collapsed: string[];
 }
 
-/** When a hit was stored, in unix nanoseconds; 0 when unknown. */
+/** When Brain ingested a hit, in unix nanoseconds; 0 when unknown. */
 function storedAt(hit: FoldableHit): bigint {
-  const v = hit.created_at_unix_nanos;
+  const v = hit.ingested_at;
   if (typeof v === "bigint") return v;
   if (typeof v === "string" && /^\d+$/.test(v)) return BigInt(v);
   if (typeof v === "number" && Number.isFinite(v) && v > 0) return BigInt(Math.trunc(v));

@@ -23,10 +23,9 @@ interface RouteSnapshot {
 // reads to a deadline and closes immediately, so the server default is correct
 // and Brain clamps it anyway.
 // The claim-cell read (`resolved_cell`, `claims_cursor`), the recall
-// filters (`include_text`, `include_edges`, `kind_filter`, `session_filter`,
-// `salience_floor`, `age_bound_unix_nanos`), the memory-list filters (`sort`,
-// `time_axis`, `from_unix_nanos`, `to_unix_nanos`, `salience_min`,
-// `salience_max`, `text_contains`) and `allow_duplicates` are not offered as
+// filters (`include_text`, `include_edges`, `session_filter`,
+// `salience_floor`, `age_bound_unix_nanos`), the memory-list `sort` and
+// `allow_duplicates` are not offered as
 // tool arguments: every argument is paid for in every tool listing, and
 // `remember` refuses near-duplicates on purpose.
 const EXEMPT_PARAMETER_NAMES = new Set([
@@ -35,17 +34,10 @@ const EXEMPT_PARAMETER_NAMES = new Set([
   "claims_cursor",
   "include_text",
   "include_edges",
-  "kind_filter",
   "session_filter",
   "salience_floor",
   "age_bound_unix_nanos",
   "sort",
-  "time_axis",
-  "from_unix_nanos",
-  "to_unix_nanos",
-  "salience_min",
-  "salience_max",
-  "text_contains",
   "allow_duplicates",
 ]);
 

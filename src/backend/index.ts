@@ -26,10 +26,11 @@ import {
   type LifecycleObligation,
   type LifecycleState,
   type MemoryKind,
+  type MemoryStateFilter,
   NO_HTTP_RETRY,
   type Named,
-  type RecallScope,
   type RetireReason,
+  type SourceContext,
   type StatementObject,
   type StatementValue,
 } from "@brain-db/sdk/http";
@@ -39,7 +40,6 @@ import type { Config } from "../config/index.js";
 import type {
   MemoryInspectDto,
   RouteResponse,
-  StageArtifactDto,
   StatementObjectDto,
   StatementValueDto,
   SubscriptionEventDto,
@@ -68,14 +68,12 @@ export interface EmbeddingSummary {
  * floats there, this stops compiling rather than quietly summarising
  * something else.
  */
-type WithSummarisedVector<T extends { vector: number[] }> = Omit<T, "vector"> & {
+type WithSummarisedVector<T extends { vector?: number[] }> = Omit<T, "vector"> & {
   vector: EmbeddingSummary;
 };
 
 /** `GET /v1/memories/{id}/inspect` as this client passes it on. */
-export interface InspectedMemory extends Omit<MemoryInspectDto, "artifact"> {
-  artifact: WithSummarisedVector<StageArtifactDto>;
-}
+export type InspectedMemory = WithSummarisedVector<MemoryInspectDto>;
 
 type FeedObligation = Omit<LifecycleObligation, "token"> & { token: string };
 
@@ -98,6 +96,7 @@ function feedState(state: LifecycleState): FeedState {
     case "queued":
     case "started":
     case "retrying":
+    case "skipped":
       return { state: state.state, obligation: feedObligation(state.obligation) };
     case "completed":
       return {
@@ -115,6 +114,7 @@ function feedState(state: LifecycleState): FeedState {
     case "repair_started":
     case "settled":
     case "failed":
+    case "halted":
       return state;
   }
 }
@@ -190,21 +190,18 @@ export interface RelationBody {
 /**
  * Replace the raw embedding in an inspect response with a description of it.
  *
- * Measured against a live server, `artifact.vector` was 4,716 of 8,701
+ * Measured against a live server, the embedding was 4,716 of 8,701
  * characters — 54% of the response — and it is a list of floats an agent can
  * do nothing with. Its length is the embedding model's dimension, which varies
  * by deployment. Every `inspect_memory` call spent most of its context budget
  * on noise. The shape and magnitude are kept, because "is there an embedding
  * and is it sane" is the only question the raw numbers could answer.
  */
-function summariseArtifact(raw: MemoryInspectDto): InspectedMemory | MemoryInspectDto {
-  // Guarded although the contract promises an artifact carrying a vector:
-  // this is one of the two places that READS a response field rather than
-  // passing it through, and a server that disagrees with its own contract
-  // should cost the summary, not the whole call.
-  const artifact: unknown = raw.artifact;
-  if (typeof artifact !== "object" || artifact === null) return raw;
-  const vector: unknown = (artifact as StageArtifactDto).vector;
+function summariseVector(raw: MemoryInspectDto): InspectedMemory | MemoryInspectDto {
+  // A record with no embedding, or one that is not a list, is passed on as
+  // it came: a server that disagrees with its own contract costs the
+  // summary, not the whole call.
+  const vector: unknown = raw.vector;
   if (!Array.isArray(vector)) return raw;
 
   let sumSquares = 0;
@@ -212,13 +209,10 @@ function summariseArtifact(raw: MemoryInspectDto): InspectedMemory | MemoryInspe
 
   return {
     ...raw,
-    artifact: {
-      ...(artifact as StageArtifactDto),
-      vector: {
-        note: "embedding omitted — raw floats are not actionable for an agent; `dimensions` is the embedding model's size",
-        dimensions: vector.length,
-        magnitude: Number(Math.sqrt(sumSquares).toFixed(4)),
-      },
+    vector: {
+      note: "embedding omitted — raw floats are not actionable for an agent; `dimensions` is the embedding model's size",
+      dimensions: vector.length,
+      magnitude: Number(Math.sqrt(sumSquares).toFixed(4)),
     },
   };
 }
@@ -234,12 +228,14 @@ function summariseArtifact(raw: MemoryInspectDto): InspectedMemory | MemoryInspe
 
 /** `POST /v1/memories` beyond the text. */
 export interface RememberOptions {
-  /** Author of the memory. */
-  speaker?: string;
+  /** Author of the memory, stored as its source's `creator`. */
+  creator?: string;
   /** Session to attribute the write to. */
   session?: number;
-  /** When the remembered thing happened, as opposed to when it was stored. */
-  occurred_at_unix_nanos?: number;
+  /** When the source was said or written, in unix nanoseconds, as opposed to
+   *  when Brain ingested it. Stored as the source's `created_at`, an instant at
+   *  nanosecond precision. */
+  created_at?: number;
   /** The end user this write is filed under, sent as `x-brain-subject` in
    *  place of the caller's scope subject.
    *
@@ -256,8 +252,6 @@ export interface RecallOptions {
   max_results?: number;
   /** Narrow the cue to claims about one subject. */
   subject?: string;
-  /** `space` (default, the addressed space); `namespace` is refused on a space. */
-  scope?: RecallScope;
   /** Return the read-pipeline trace. Large — it grows with the space, not with
    *  `max_results`. */
   include_trace?: boolean;
@@ -270,8 +264,9 @@ export interface ListMemoriesOptions {
   limit?: number;
   cursor?: string;
   /** `desc` (default, newest first) or `asc`. */
-  dir?: string;
-  include_tombstoned?: boolean;
+  dir?: "asc" | "desc";
+  /** `current` (default), `superseded` or `forgotten`. */
+  state?: MemoryStateFilter;
 }
 
 /** `GET /v1/graph`. */
@@ -417,6 +412,20 @@ export interface RequestScope {
 /** A tool's integer argument as the SDK's 64-bit integer, or undefined. */
 function big(value: number | undefined): bigint | undefined {
   return value === undefined ? undefined : BigInt(value);
+}
+
+/** A write's source context: its creator and creation instant, when given. */
+function sourceContext({
+  creator,
+  created_at,
+}: RememberOptions): SourceContext | undefined {
+  if (creator === undefined && created_at === undefined) return undefined;
+  return {
+    ...(creator === undefined ? {} : { creator }),
+    ...(created_at === undefined
+      ? {}
+      : { createdAt: { value: { instant: BigInt(created_at) }, precision: "nanos" } }),
+  };
 }
 
 /**
@@ -637,9 +646,8 @@ export class BrainBackend {
     return wire(
       await this.sdk(opts.subject).encode({
         text: content,
-        ...(opts.speaker === undefined ? {} : { speaker: opts.speaker }),
         session: big(opts.session),
-        occurredAtUnixNanos: big(opts.occurred_at_unix_nanos),
+        sourceContext: sourceContext(opts),
       }),
     );
   }
@@ -654,7 +662,6 @@ export class BrainBackend {
         query,
         maxResults: opts.max_results,
         subject: opts.subject,
-        scope: opts.scope,
         includeTrace: opts.include_trace,
         includeGraph: opts.include_graph,
       }),
@@ -694,7 +701,7 @@ export class BrainBackend {
         limit: opts.limit,
         cursor: opts.cursor,
         dir: opts.dir,
-        includeTombstoned: opts.include_tombstoned,
+        state: opts.state,
       }),
     );
   }
@@ -733,7 +740,7 @@ export class BrainBackend {
 
   /** Full detail for one memory: the extracted graph, provenance, scoring. */
   async inspectMemory(memoryId: string): Promise<InspectedMemory | MemoryInspectDto> {
-    return summariseArtifact(
+    return summariseVector(
       wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId)),
     );
   }
@@ -752,9 +759,7 @@ export class BrainBackend {
     const cached = cache?.get(caller, memoryId);
     if (cached !== undefined) return cached;
     const raw = wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId));
-    const artifact: unknown = raw.artifact;
-    if (typeof artifact !== "object" || artifact === null) return undefined;
-    const vector: unknown = (artifact as StageArtifactDto).vector;
+    const vector: unknown = raw.vector;
     if (!Array.isArray(vector) || vector.length === 0) return undefined;
     if (!vector.every((v) => typeof v === "number")) return undefined;
     return cache === undefined

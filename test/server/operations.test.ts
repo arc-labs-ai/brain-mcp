@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
+import { edgeResponse } from "../backend/edge-bodies.js";
 
 /** Flipped per-test to make the same backend succeed or fail. */
 let mode: "ok" | "fail" = "ok";
@@ -50,6 +51,11 @@ beforeAll(async () => {
     }
     if ((req.url ?? "").split("?")[0] === "/v1/schemas") {
       res.end(JSON.stringify({ namespace: "acme", items: [], total: 0 }));
+      return;
+    }
+    const answer = edgeResponse(req.method ?? "GET", (req.url ?? "").split("?")[0] ?? "");
+    if (answer !== undefined) {
+      res.end(JSON.stringify(answer));
       return;
     }
     res.end(

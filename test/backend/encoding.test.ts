@@ -18,6 +18,7 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
+import { edgeResponse } from "./edge-bodies.js";
 
 const seen: string[] = [];
 const bodies: string[] = [];
@@ -32,7 +33,8 @@ beforeAll(async () => {
     req.on("end", () => {
       bodies.push(Buffer.concat(chunks).toString("utf8"));
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ ok: true }));
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      res.end(JSON.stringify(edgeResponse(req.method ?? "GET", path) ?? { ok: true }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -152,7 +154,7 @@ describe("brain-mcp URL construction", () => {
 
 describe("response hygiene", () => {
   it("summarises the embedding instead of spending the agent's context on it", async () => {
-    // Measured live: artifact.vector was 4,716 of 8,701 characters — 54% of
+    // Measured live: the embedding was 4,716 of 8,701 characters — 54% of
     // the response — and raw floats are not actionable for an agent. The
     // dimension is the deployment's model's; 1024 is the local stack's.
     const vector = Array.from({ length: 1024 }, () => 0.05);
@@ -160,10 +162,11 @@ describe("response hygiene", () => {
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
-          found: true,
           memory_id: "42",
           text: "Ada likes dark roast",
-          artifact: { vector, record: { kind: 0 }, graph: { nodes: [], edges: [] } },
+          sections: { links: { items: [], total: 0, truncated: false } },
+          pending: [],
+          vector,
         }),
       );
     });
@@ -179,8 +182,7 @@ describe("response hygiene", () => {
     );
 
     const out = await backend.inspectMemory("42");
-    const artifact = out.artifact as Record<string, unknown>;
-    const summary = artifact.vector as Record<string, unknown>;
+    const summary = out.vector as Record<string, unknown>;
 
     expect(Array.isArray(summary)).toBe(false);
     expect(summary.dimensions).toBe(1024);
@@ -189,7 +191,7 @@ describe("response hygiene", () => {
     expect(summary.magnitude).toBeCloseTo(1.6, 3);
     // Everything else survives untouched.
     expect(out.text).toBe("Ada likes dark roast");
-    expect(artifact.graph).toEqual({ nodes: [], edges: [] });
+    expect(out.sections).toEqual({ links: { items: [], total: 0, truncated: false } });
     // And the response is no longer dominated by numbers.
     expect(JSON.stringify(out).length).toBeLessThan(400);
 

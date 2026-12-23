@@ -58,9 +58,64 @@ function score(value: unknown): number | undefined {
   return typeof value === "number" ? Math.round(value * 100) / 100 : undefined;
 }
 
-/** When a memory's event happened: its event time, else when it was stored. */
+/** How many characters of a full ISO-8601 date-time each precision keeps. */
+const PRECISION_LENGTH: Record<string, number> = {
+  year: 4,
+  season: 7,
+  month: 7,
+  week: 10,
+  day: 10,
+  part_of_day: 10,
+  hour: 16,
+  minute: 16,
+  second: 19,
+  nanos: 19,
+};
+
+function pad(value: unknown, width: number): string | undefined {
+  return typeof value === "number" && Number.isInteger(value)
+    ? String(value).padStart(width, "0")
+    : undefined;
+}
+
+/** A civil wall-clock reading as ISO-8601 with no zone, or undefined when malformed. */
+function civilIso(civil: Row): string | undefined {
+  const parts = [
+    pad(civil.year, 4),
+    pad(civil.month, 2),
+    pad(civil.day, 2),
+    pad(civil.hour, 2),
+    pad(civil.minute, 2),
+    pad(civil.second, 2),
+  ];
+  if (parts.some((part) => part === undefined)) return undefined;
+  const [year, month, day, hour, minute, second] = parts;
+  return `${year}-${month}-${day}T${hour}:${minute}:${second}`;
+}
+
+/**
+ * A source's creation time as ISO-8601, cut to its stated precision: an
+ * instant in UTC with `Z` when it keeps a time of day, a civil reading as the
+ * wall clock gave it.
+ */
+function createdAtIso(value: unknown): string | undefined {
+  const created = row(value);
+  const point = row(created.value);
+  const length =
+    typeof created.precision === "string"
+      ? PRECISION_LENGTH[created.precision]
+      : undefined;
+  if (length === undefined) return undefined;
+  if (point.instant !== undefined) {
+    const iso = isoFromNanos(point.instant)?.slice(0, length);
+    return iso === undefined || length <= 10 ? iso : `${iso}Z`;
+  }
+  return civilIso(row(point.civil))?.slice(0, length);
+}
+
+/** When a memory's source was created, else when Brain ingested it. */
 function memoryAt(m: Row): string | undefined {
-  return isoFromNanos(m.occurred_at_unix_nanos) ?? isoFromNanos(m.created_at_unix_nanos);
+  return createdAtIso(m.created_at) ?? isoFromNanos(m.ingested_at);
 }
 
 /**
@@ -74,7 +129,7 @@ export function memoryHit(value: unknown): Row {
   return present({
     memory_id: m.memory_id,
     text: m.text,
-    speaker: m.speaker,
+    creator: m.creator,
     at: memoryAt(m),
     similarity: score(m.similarity_score),
     graph: m.graph,
@@ -161,7 +216,7 @@ export function recallHit(value: unknown, members: readonly unknown[] = [value])
       memory_id: turn.memory_id,
       text: turn.text,
       at: memoryAt(turn),
-      speaker: turn.speaker,
+      creator: turn.creator,
       matched: turn.matched,
     }),
   );
@@ -199,6 +254,15 @@ function facet(value: unknown): Row {
 export function memoryItem(value: unknown): Row {
   const m = row(value);
   return present({ memory_id: m.memory_id, text: m.text, at: memoryAt(m) });
+}
+
+/** A page of listed memories: the rows under `items`, and the cursor for the next page. */
+export function memoryPage(value: unknown): Row {
+  const p = row(value);
+  return present({
+    items: rows(p.data).map(memoryItem),
+    next_cursor: row(p.meta).next_cursor,
+  });
 }
 
 /** One claim: what it says, how sure, when it holds, and its chain links. */

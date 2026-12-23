@@ -10,15 +10,14 @@ import type { BrainBackend } from "../../backend/index.js";
 import {
   detail,
   memoryHit,
-  memoryItem,
-  page,
+  memoryPage,
   recallAnswer,
   recallHit,
   shaped,
 } from "../brief.js";
 import { ClaimFold, type FoldableHit, cosine } from "../collapse.js";
 import { fail, ok } from "../result.js";
-import { cursor, endUserSubject, includeTombstoned, unixNanos } from "../schema.js";
+import { cursor, endUserSubject, unixNanos } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 /**
@@ -198,7 +197,7 @@ export const memoryTools: readonly ToolDefinition[] = [
           // client sees a transport crash rather than a tool error.
           .max(262_144, "content must be at most 262144 characters (~256 KB)")
           .describe("The text to remember, up to ~256 KB."),
-        speaker: z.string().optional().describe("The author of the memory, if known."),
+        creator: z.string().optional().describe("The author of the memory, if known."),
         replaces: z
           .array(z.string().min(1))
           .min(1)
@@ -215,9 +214,11 @@ export const memoryTools: readonly ToolDefinition[] = [
           .nonnegative()
           .optional()
           .describe("Session to file it under."),
-        occurred_at_unix_nanos: unixNanos
+        created_at: unixNanos
           .optional()
-          .describe("When it HAPPENED, if not now. ISO-8601 or unix nanoseconds."),
+          .describe(
+            "When it was said or written, if not now. ISO-8601 or unix nanoseconds.",
+          ),
         subject: endUserSubject
           .optional()
           .describe(
@@ -227,11 +228,11 @@ export const memoryTools: readonly ToolDefinition[] = [
     },
     async (
       backend,
-      { content, speaker, replaces, force, session, occurred_at_unix_nanos, subject },
+      { content, creator, replaces, force, session, created_at, subject },
     ) => {
       try {
         backend.requireRememberSubject(subject);
-        if (force !== true && speaker === undefined) {
+        if (force !== true && creator === undefined) {
           const existing = await nearDuplicate(backend, content, replaces ?? []);
           if (existing !== undefined && replaces === undefined) {
             return ok({
@@ -253,9 +254,9 @@ export const memoryTools: readonly ToolDefinition[] = [
           }
         }
         const written = await backend.remember(content, {
-          ...(speaker === undefined ? {} : { speaker }),
+          creator,
           session,
-          occurred_at_unix_nanos,
+          created_at,
           subject,
         });
         const result: Record<string, unknown> = { memory_id: written.memory_id };
@@ -281,7 +282,7 @@ export const memoryTools: readonly ToolDefinition[] = [
       title: "Recall",
       description:
         "Ask a question, get the memories that answer it: `memories` of " +
-        "{memory_id, text, speaker?, at, similarity}, best first by Brain's ranking, " +
+        "{memory_id, text, creator?, at, similarity}, best first by Brain's ranking, " +
         "which weighs more than `similarity`. An old fact and its correction " +
         "can both appear: prefer what the user stated over what an agent " +
         "recorded, and ask when unclear. Hits stating one claim are folded " +
@@ -299,10 +300,6 @@ export const memoryTools: readonly ToolDefinition[] = [
           .min(1)
           .optional()
           .describe('A NAME the question is about ("Priya Nair"); does not filter.'),
-        scope: z
-          .enum(["space", "namespace"])
-          .optional()
-          .describe("Leave unset: a space refuses `namespace`."),
         include_graph: z
           .boolean()
           .optional()
@@ -316,7 +313,7 @@ export const memoryTools: readonly ToolDefinition[] = [
     },
     async (
       backend,
-      { query, max_results, subject, scope, include_graph, include_trace, detail },
+      { query, max_results, subject, include_graph, include_trace, detail },
     ) => {
       try {
         const want = max_results ?? DEFAULT_RECALL_RESULTS;
@@ -325,7 +322,6 @@ export const memoryTools: readonly ToolDefinition[] = [
           // Fetch twice what was asked so folding still fills `want` entries.
           max_results: folding ? want * 2 : max_results,
           subject,
-          scope,
           include_graph,
           include_trace,
         });
@@ -379,21 +375,17 @@ export const memoryTools: readonly ToolDefinition[] = [
         limit: z.number().int().min(1).max(100).optional(),
         cursor: cursor.optional(),
         dir: z.enum(["desc", "asc"]).optional(),
-        include_tombstoned: includeTombstoned
+        state: z
+          .enum(["current", "superseded", "forgotten"])
           .optional()
-          .describe("Does not reveal memories removed by `forget`."),
+          .describe("Which memories: `current` (default), `superseded` or `forgotten`."),
         detail,
       },
     },
-    async (backend, { limit, cursor, dir, include_tombstoned, detail }) => {
+    async (backend, { limit, cursor, dir, state, detail }) => {
       try {
-        const listed = await backend.listMemories({
-          limit,
-          cursor,
-          dir,
-          include_tombstoned,
-        });
-        return shaped(detail, listed, (v) => page(v, "items", memoryItem));
+        const listed = await backend.listMemories({ limit, cursor, dir, state });
+        return shaped(detail, listed, memoryPage);
       } catch (err) {
         return fail(err);
       }

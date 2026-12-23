@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
+import { edgeResponse } from "../backend/edge-bodies.js";
 
 const schemaConfig: Config = {
   backendUrl: "http://127.0.0.1:9",
@@ -130,7 +131,7 @@ describe("descriptions and defaults match the wire contract", () => {
     const tools = await listTools();
     const recall = tools.find((tool) => tool.name === "recall");
     const description = recall?.description ?? "";
-    expect(description).toContain("{memory_id, text, speaker?, at, similarity}");
+    expect(description).toContain("{memory_id, text, creator?, at, similarity}");
     expect(description).toContain("evidence_complete");
     expect(description).not.toContain("answer_kind");
     // A cell-shaped answer needs a declared (subject, predicate), which the
@@ -266,9 +267,11 @@ describe("descriptions and defaults match the wire contract", () => {
       "Only set this when `kind` is `event`",
     );
 
-    const listMemories =
-      property("list_memories", "include_tombstoned").description ?? "";
-    expect(listMemories).toContain("Does not reveal memories removed by `forget`");
+    expect(property("list_memories", "state").enum).toEqual([
+      "current",
+      "superseded",
+      "forgotten",
+    ]);
     expect(property("forget", "hard").description).toContain("zero the content");
   });
 });
@@ -281,7 +284,8 @@ beforeAll(async () => {
   backend = createServer((req, res) => {
     requests.push(req.url ?? "");
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ ok: true }));
+    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    res.end(JSON.stringify(edgeResponse(req.method ?? "GET", path) ?? { ok: true }));
   });
   await new Promise<void>((resolve) => backend.listen(0, "127.0.0.1", resolve));
   const address = backend.address();

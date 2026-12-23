@@ -34,8 +34,10 @@ let hits:
   | Array<{
       id: string;
       similarity: number;
-      created?: number;
+      ingested?: string;
       claims?: RecallHitClaimDto[];
+      /** Fields set on the hit over the defaults. */
+      fields?: Record<string, unknown>;
     }>
   | undefined;
 /** When set, the fake recall answers with these facets. */
@@ -91,47 +93,50 @@ const literal = (text: string) => ({ type: "literal" as const, text });
 const NEGATED_CLAIM = claim("like", literal("coffee"), { polarity: "negative" });
 const NEGATED_LINE = "Ana · not like · coffee";
 
-/** A hit as the gateway sends it: the content plus scoring and log internals. */
+/** A hit as brain-edge sends it: the content plus scoring, lifecycle and log internals. */
 function gatewayHit(
   score: number,
   id = HIT_ID,
-  created = 1797062406000000000,
+  ingested = "1797062406000000000",
   claims: RecallHitClaimDto[] = [],
 ) {
   return {
     memory_id: id,
     text: "The daily standup moved to 9:30.",
+    creator: null,
     similarity_score: score,
-    fused_score: 0.047630902,
-    rerank_score: null,
     confidence: score,
     salience_now: 0.49999535,
     kind: "episodic",
-    ingested_at: String(created),
-    created_at_unix_nanos: created,
+    score: 0.047630902,
+    lifecycle: { state: "current" },
+    pipeline: { state: "settled" },
+    counts: { state: "unknown", reason: "unavailable" },
+    session_ordinal: null,
+    matched_question: null,
     space_id: "3841e011-7d05-5800-91fa-36ba136c1db6",
     session_id: "0",
+    ingested_at: ingested,
     edges: null,
     contributing_retrievers: claims.length
       ? ["semantic", "lexical", "statement"]
       : ["semantic", "lexical"],
+    fused_score: 0.047630902,
     claims,
     exchange: [
       {
         memory_id: id,
         text: "The daily standup moved to 9:30.",
-        occurred_at_unix_nanos: null,
-        created_at_unix_nanos: created,
-        ingested_at: String(created),
-        speaker: null,
+        ingested_at: ingested,
+        creator: null,
         matched: true,
       },
     ],
+    rerank_score: null,
     salience_initial: 0.5,
     lsn: "125",
     flags: 1,
     consolidated_at_unix_nanos: null,
-    occurred_at_unix_nanos: null,
     edges_out_count: 0,
     edges_in_count: 0,
   };
@@ -139,20 +144,23 @@ function gatewayHit(
 
 function reply(method: string, url: string): unknown {
   if (url.startsWith("/v1/recall")) {
+    const memories = hits?.map((h) => ({
+      ...gatewayHit(h.similarity, h.id, h.ingested, h.claims),
+      ...h.fields,
+    })) ?? [gatewayHit(topScore)];
     return {
       shape: "passages",
       evidence_complete: true,
-      memories: hits?.map((h) => gatewayHit(h.similarity, h.id, h.created, h.claims)) ?? [
-        gatewayHit(topScore),
-      ],
-      shape_disposition: 0,
-      claims: [],
+      relevance: "matched",
+      memories,
       facets,
-      claims_next_cursor: [],
+      shape_disposition: "not_declared",
+      claims: [],
       is_final: true,
-      cumulative_count: 1,
-      settled_through_lsn: "0",
-      accepted_write_lsn: "0",
+      cumulative_count: memories.length,
+      estimated_remaining: 0,
+      settled_through_lsn: "125",
+      accepted_write_lsn: "125",
       receipt: RECEIPT,
     };
   }
@@ -188,14 +196,12 @@ function reply(method: string, url: string): unknown {
   const inspected = /^\/v1\/memories\/([^/]+)\/inspect$/.exec(url);
   if (method === "GET" && inspected !== null) {
     const id = inspected[1] as string;
-    if (vectors[id] === undefined) return { memory_id: id, text: "t", edges: [] };
     return {
       memory_id: id,
       text: "t",
-      artifact: { vector: vectors[id] },
-      edges: [],
-      edge_total_count: 0,
-      edges_truncated: false,
+      sections: { links: { items: [], total: 0, truncated: false } },
+      pending: [],
+      ...(vectors[id] === undefined ? {} : { vector: vectors[id] }),
       receipt: RECEIPT,
     };
   }
@@ -204,11 +210,27 @@ function reply(method: string, url: string): unknown {
       memory_id: "77",
       was_deduplicated: false,
       salience: 0.5,
+      kind: "episodic",
       ingested_at: "1797062406000000000",
+      auto_edges_added: 0,
+      lsn: "126",
+      space_id: "3841e011-7d05-5800-91fa-36ba136c1db6",
+      session_id: "0",
+      edges_out_count: 0,
+      embedding_model_fp: "fp",
+      pending_stages: [],
+      has_active_schema: false,
+      processing_lag: 0,
       receipt: RECEIPT,
     };
   }
-  return { memory_id: "41", tombstoned: true, receipt: RECEIPT };
+  return {
+    memory_id: "41",
+    was_already_forgotten: false,
+    edges_removed: 0,
+    restore_until: null,
+    receipt: RECEIPT,
+  };
 }
 
 beforeAll(async () => {
@@ -325,7 +347,6 @@ async function call(
   const result = await client.callTool({ name, arguments: args });
   await client.close();
   const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
-  if (result.isError) console.log("CALLERR", text);
   return {
     isError: result.isError === true,
     text,
@@ -367,7 +388,7 @@ describe("the tools/list listing", () => {
 });
 
 describe("read results are brief by default", () => {
-  it("recall omits claims when no hit carries one", async () => {
+  it("recall omits claims and facets when no hit carries a claim and the answer has no facet", async () => {
     const { json, text } = await call("recall", { query: "when is the standup" });
     expect(json).toEqual({
       memories: [
@@ -487,6 +508,71 @@ describe("read results are brief by default", () => {
     ]);
   });
 
+  it("recall dates a hit by its source's creation time at its precision, and names its creator", async () => {
+    hits = [
+      {
+        id: "170",
+        similarity: 0.5,
+        claims: [],
+        fields: {
+          creator: "Ada",
+          created_at: {
+            value: {
+              civil: {
+                year: 2026,
+                month: 12,
+                day: 21,
+                hour: 9,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+              },
+            },
+            precision: "day",
+          },
+          exchange: [
+            {
+              memory_id: "170",
+              text: "my dog Rex",
+              created_at: {
+                value: { instant: "1797062406000000000" },
+                precision: "minute",
+              },
+              ingested_at: "1797062406000000000",
+              creator: "Ada",
+              matched: true,
+            },
+            {
+              memory_id: "171",
+              text: null,
+              ingested_at: "1797062406000000000",
+              creator: null,
+              matched: false,
+            },
+          ],
+        },
+      },
+    ];
+    const { json } = await call("recall", { query: "Ada" });
+    expect(json.memories[0]).toEqual({
+      memory_id: "170",
+      text: "The daily standup moved to 9:30.",
+      creator: "Ada",
+      at: "2026-12-21",
+      similarity: 0.5,
+      exchange: [
+        {
+          memory_id: "170",
+          text: "my dog Rex",
+          at: "2026-12-12T08:00Z",
+          creator: "Ada",
+          matched: true,
+        },
+        { memory_id: "171", at: "2026-12-12T08:00:06Z", matched: false },
+      ],
+    });
+  });
+
   it('recall with detail: "full" returns the backend body unchanged', async () => {
     hits = [{ id: HIT_ID, similarity: 0.5, claims: [NEGATED_CLAIM] }];
     const { json } = await call("recall", { query: "q", detail: "full" });
@@ -520,7 +606,12 @@ describe("read results are brief by default", () => {
 
   it("write results leave the receipt out", async () => {
     const { json } = await call("forget", { memory_id: "41" });
-    expect(json).toEqual({ memory_id: "41", tombstoned: true });
+    expect(json).toEqual({
+      memory_id: "41",
+      was_already_forgotten: false,
+      edges_removed: 0,
+      restore_until: null,
+    });
   });
 });
 
@@ -671,8 +762,8 @@ describe("recall folds hits that state one claim", () => {
 
   it("shows the most recently stored member at the group's best position", async () => {
     hits = [
-      { id: A, similarity: 0.8, created: 1797065495634920400 },
-      { id: B, similarity: 0.7, created: 1797065498527532500 },
+      { id: A, similarity: 0.8, ingested: "1797065495634920400" },
+      { id: B, similarity: 0.7, ingested: "1797065498527532500" },
       { id: C, similarity: 0.6 },
     ];
     vectors = { [A]: [1, 0, 0], [B]: [0.8, 0.6, 0], [C]: [0, 0, 1] };
@@ -686,12 +777,12 @@ describe("recall folds hits that state one claim", () => {
     const shared = claim("attends", literal("standup"));
     const fourth = claim("works", literal("remotely"));
     hits = [
-      { id: A, similarity: 0.8, created: 100, claims: [NEGATED_CLAIM, variant] },
-      { id: B, similarity: 0.7, created: 200, claims: [NEGATED_CLAIM, shared] },
+      { id: A, similarity: 0.8, ingested: "100", claims: [NEGATED_CLAIM, variant] },
+      { id: B, similarity: 0.7, ingested: "200", claims: [NEGATED_CLAIM, shared] },
       {
         id: C,
         similarity: 0.6,
-        created: 150,
+        ingested: "150",
         claims: [shared, fourth, claim("works", literal("Fridays"))],
       },
     ];

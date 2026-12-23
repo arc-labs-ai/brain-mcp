@@ -60,7 +60,7 @@ beforeAll(async () => {
     if (path === "/v1/subscribe") {
       res.setHeader("content-type", "text/event-stream");
       res.end(
-        [
+        `${[
           `event: lagged\nid: ${lagCursor}\ndata: {"first_missed":"9007199254740994","last_missed":"9007199254740995"}`,
           `event: lifecycle\nid: ${failureCursor}\ndata: ${JSON.stringify({
             position: "9007199254740997",
@@ -70,7 +70,7 @@ beforeAll(async () => {
             state: terminalFailure,
           })}`,
           `event: closed\ndata: ${JSON.stringify({ final_cursor: finalCursor, reason: "ended" })}`,
-        ].join("\n\n") + "\n\n",
+        ].join("\n\n")}\n\n`,
       );
       return;
     }
@@ -94,33 +94,85 @@ beforeAll(async () => {
       return;
     }
     if (path === "/v1/memories" && req.method === "POST") {
-      res.end(JSON.stringify({ memory_id: "42", was_deduplicated: false }));
+      res.end(
+        JSON.stringify({
+          memory_id: "42",
+          was_deduplicated: false,
+          salience: 0.5,
+          kind: "episodic",
+          ingested_at: "2",
+          auto_edges_added: 0,
+          lsn: "2",
+          space_id: "s",
+          session_id: "0",
+          edges_out_count: 0,
+          embedding_model_fp: "fp",
+          pending_stages: [],
+          has_active_schema: false,
+          processing_lag: 0,
+        }),
+      );
     } else if (path === "/v1/recall") {
       res.end(
         JSON.stringify({
           shape: "passages",
           evidence_complete: true,
-          settled_through_lsn: "0",
-          accepted_write_lsn: "0",
-          facets: [],
+          relevance: "matched",
           memories: [
             {
-              memory_id: "42", text: "Ada likes dark roast", speaker: "Ada", claims: [],
+              memory_id: "42",
+              text: "Ada likes dark roast",
+              creator: "Ada",
+              similarity_score: 0.8,
+              confidence: 0.8,
+              salience_now: 0.5,
+              kind: "episodic",
+              score: 1,
+              lifecycle: { state: "current" },
+              pipeline: { state: "settled" },
+              counts: { state: "unknown", reason: "unavailable" },
+              session_ordinal: null,
+              matched_question: null,
+              space_id: "s",
+              session_id: "0",
               ingested_at: "2",
+              edges: null,
+              contributing_retrievers: ["semantic"],
+              fused_score: 0.5,
+              claims: [],
               exchange: [
                 {
-                  memory_id: "41", text: "Which coffee do you like?",
-                  occurred_at_unix_nanos: null, created_at_unix_nanos: 1, ingested_at: "1",
-                  speaker: null, matched: false,
+                  memory_id: "41",
+                  text: "Which coffee do you like?",
+                  ingested_at: "1",
+                  creator: null,
+                  matched: false,
                 },
                 {
-                  memory_id: "42", text: "Ada likes dark roast",
-                  occurred_at_unix_nanos: null, created_at_unix_nanos: 2, ingested_at: "2",
-                  speaker: "Ada", matched: true,
+                  memory_id: "42",
+                  text: "Ada likes dark roast",
+                  ingested_at: "2",
+                  creator: "Ada",
+                  matched: true,
                 },
               ],
+              rerank_score: null,
+              salience_initial: 0.5,
+              lsn: "2",
+              flags: 0,
+              consolidated_at_unix_nanos: null,
+              edges_out_count: 0,
+              edges_in_count: 0,
             },
           ],
+          facets: [],
+          shape_disposition: "not_declared",
+          claims: [],
+          is_final: true,
+          cumulative_count: 1,
+          estimated_remaining: 0,
+          settled_through_lsn: "2",
+          accepted_write_lsn: "2",
         }),
       );
     } else if (path === "/v1/memories" && req.method === "DELETE") {
@@ -244,12 +296,12 @@ describe("brain-mcp → /v1/* contract", () => {
     }
   });
 
-  it("remember → POST /v1/memories as the caller's credential and explicit speaker", async () => {
+  it("remember → POST /v1/memories as the caller's credential and explicit creator", async () => {
     captured.length = 0;
     const c = await client();
     const res = await c.callTool({
       name: "remember",
-      arguments: { content: "Ada likes dark roast", speaker: "Ada", subject: "ada" },
+      arguments: { content: "Ada likes dark roast", creator: "Ada", subject: "ada" },
     });
     expect(res.isError).toBeFalsy();
     const req = captured.at(-1);
@@ -259,7 +311,10 @@ describe("brain-mcp → /v1/* contract", () => {
     expect(req?.headers["x-brain-namespace"]).toBeUndefined();
     expect(req?.headers["x-brain-space"]).toBeUndefined();
     expect(req?.headers["x-brain-subject"]).toBe("ada");
-    expect(req?.body).toEqual({ text: "Ada likes dark roast", speaker: "Ada" });
+    expect(req?.body).toEqual({
+      text: "Ada likes dark roast",
+      source_context: { creator: "Ada" },
+    });
     await c.close();
   });
 
@@ -278,10 +333,21 @@ describe("brain-mcp → /v1/* contract", () => {
     // near-duplicates still fills the requested number of entries.
     expect(req?.body).toEqual({ query: "coffee?", max_results: requested * 2 });
     const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
-    expect(JSON.parse(text).memories[0].speaker).toBe("Ada");
+    expect(JSON.parse(text).memories[0].creator).toBe("Ada");
     expect(JSON.parse(text).memories[0].exchange).toEqual([
-      { memory_id: "41", text: "Which coffee do you like?", at: "1970-01-01T00:00:00Z", matched: false },
-      { memory_id: "42", text: "Ada likes dark roast", at: "1970-01-01T00:00:00Z", speaker: "Ada", matched: true },
+      {
+        memory_id: "41",
+        text: "Which coffee do you like?",
+        at: "1970-01-01T00:00:00Z",
+        matched: false,
+      },
+      {
+        memory_id: "42",
+        text: "Ada likes dark roast",
+        at: "1970-01-01T00:00:00Z",
+        creator: "Ada",
+        matched: true,
+      },
     ]);
     await c.close();
   });
@@ -335,8 +401,14 @@ describe("brain-mcp → /v1/* contract", () => {
     captured.length = 0;
     const alice = await client("brain_alice");
     const bob = await client("brain_bob");
-    await alice.callTool({ name: "remember", arguments: { content: "alice's", subject: "alice" } });
-    await bob.callTool({ name: "remember", arguments: { content: "bob's", subject: "bob" } });
+    await alice.callTool({
+      name: "remember",
+      arguments: { content: "alice's", subject: "alice" },
+    });
+    await bob.callTool({
+      name: "remember",
+      arguments: { content: "bob's", subject: "bob" },
+    });
     // Each remember is a near-duplicate recall, then the write.
     expect(captured.map((c) => c.headers.authorization)).toEqual([
       "Bearer brain_alice",
@@ -519,7 +591,12 @@ const ROUTES: RouteCase[] = [
   { tool: "plan", args: { start: "x", goal: "x" }, method: "POST", path: "/v1/plan" },
   { tool: "reason", args: { observation: "x" }, method: "POST", path: "/v1/reason" },
   { tool: "recall", args: { query: "x" }, method: "POST", path: "/v1/recall" },
-  { tool: "remember", args: { content: "x", subject: "test-user" }, method: "POST", path: "/v1/memories" },
+  {
+    tool: "remember",
+    args: { content: "x", subject: "test-user" },
+    method: "POST",
+    path: "/v1/memories",
+  },
   {
     tool: "rename_entity",
     args: { entity_id: "x", new_canonical_name: "x" },

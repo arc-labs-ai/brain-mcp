@@ -17,6 +17,7 @@ import { BrainBackend, type RequestScope } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
 import { buildApp } from "../../src/index.js";
 import { buildServer } from "../../src/server/index.js";
+import { edgeResponse } from "../backend/edge-bodies.js";
 
 interface Seen {
   url: string;
@@ -52,13 +53,9 @@ beforeAll(async () => {
         body: raw === "" ? {} : (JSON.parse(raw) as Record<string, unknown>),
       });
       res.setHeader("content-type", "application/json");
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
       res.end(
-        JSON.stringify({
-          memory_id: "42",
-          shape: "passages",
-          evidence_complete: true,
-          memories: [],
-        }),
+        JSON.stringify(edgeResponse(req.method ?? "GET", path) ?? { memory_id: "42" }),
       );
     });
   });

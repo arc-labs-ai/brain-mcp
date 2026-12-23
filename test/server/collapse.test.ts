@@ -102,13 +102,13 @@ function measured(a: Name, b: Name): number {
 interface Hit {
   memory_id: Name;
   text: string;
-  created_at_unix_nanos: number;
+  ingested_at: number;
 }
 
 const hit = (name: Name): Hit => ({
   memory_id: name,
   text: MEMORIES[name].text,
-  created_at_unix_nanos: at(MEMORIES[name].at),
+  ingested_at: at(MEMORIES[name].at),
 });
 
 const fold = (names: Name[]) =>
