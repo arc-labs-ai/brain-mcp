@@ -2180,7 +2180,6 @@ export interface ResolveEntityResponseDto {
   confidence: number;
   entity_id: string | null;
   candidate_ids: string[];
-  short_form: boolean;
 }
 
 /** Answers POST /v1/statements/{id}/retract. */
