@@ -8,7 +8,7 @@
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok } from "../result.js";
-import { cursor, includeTombstoned } from "../schema.js";
+import { cursor, includeTombstoned, unixNanos } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 const memoryEdgeKinds = [
@@ -116,30 +116,14 @@ export const graphTools: readonly ToolDefinition[] = [
           .optional()
           .describe("Add memory-to-memory edges; needs include_memories."),
         include_tombstoned: includeTombstoned.optional(),
+        as_of_unix_nanos: unixNanos
+          .optional()
+          .describe("Only relations and statements valid at this instant."),
       },
     },
-    async (
-      backend,
-      {
-        limit,
-        cursor,
-        include_statements,
-        include_memories,
-        include_memory_edges,
-        include_tombstoned,
-      },
-    ) => {
+    async (backend, options) => {
       try {
-        return ok(
-          await backend.graph({
-            limit,
-            cursor,
-            include_statements,
-            include_memories,
-            include_memory_edges,
-            include_tombstoned,
-          }),
-        );
+        return ok(await backend.graph(options));
       } catch (err) {
         return fail(err);
       }

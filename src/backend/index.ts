@@ -26,8 +26,13 @@ import {
   type LifecycleObligation,
   type LifecycleState,
   type MemoryFeedbackVerdict,
+  type MemoryHistoryQuery,
+  type MemoryInspectQuery,
   type MemoryKind,
+  type MemoryRelatedQuery,
   type MemoryStateFilter,
+  type MemorySupersedeInput,
+  type MemoryTimestamp,
   NO_HTTP_RETRY,
   type Named,
   type RetireReason,
@@ -246,6 +251,7 @@ export interface RememberOptions {
    *  A subject partitions data and confers no capability; the credential's
    *  `act_as` grant still bounds what the write may do. */
   subject?: string;
+  client_request_id?: string;
 }
 
 /** `POST /v1/recall` beyond the cue. */
@@ -258,6 +264,12 @@ export interface RecallOptions {
   include_trace?: boolean;
   /** Return each hit's typed-graph enrichment. */
   include_graph?: boolean;
+  speaker?: string;
+  time_window?: {
+    from_unix_nanos?: number;
+    until_unix_nanos?: number;
+    reference_unix_nanos?: number;
+  };
 }
 
 /** `GET /v1/memories`. */
@@ -268,6 +280,10 @@ export interface ListMemoriesOptions {
   dir?: "asc" | "desc";
   /** `current` (default), `superseded` or `forgotten`. */
   state?: MemoryStateFilter;
+  q?: string;
+  speaker?: string;
+  ingested_from?: MemoryTimestamp;
+  ingested_to?: MemoryTimestamp;
 }
 
 /**
@@ -304,6 +320,7 @@ export interface GraphOptions {
   /** Requires `include_memories`; rejected on its own. */
   include_memory_edges?: boolean;
   include_tombstoned?: boolean;
+  as_of_unix_nanos?: number;
 }
 
 /** `GET /v1/entities`, beyond the required type. */
@@ -337,6 +354,8 @@ export interface TraverseOptions {
   max_depth?: number;
   max_nodes?: number;
   include_superseded?: boolean;
+  as_of_unix_nanos?: number;
+  include_qualified?: boolean;
 }
 
 /** `GET /v1/entities/{id}/relations`. */
@@ -349,6 +368,7 @@ export interface EntityRelationsOptions {
   relation_type?: string;
   include_superseded?: boolean;
   include_tombstoned?: boolean;
+  as_of_unix_nanos?: number;
 }
 
 /** `GET /v1/statements`. */
@@ -451,6 +471,15 @@ function sourceContext({
     ...(created_at === undefined
       ? {}
       : { createdAt: { value: { instant: BigInt(created_at) }, precision: "nanos" } }),
+  };
+}
+
+function memoryWrite(content: string, opts: RememberOptions): MemorySupersedeInput {
+  return {
+    text: content,
+    session: big(opts.session),
+    sourceContext: sourceContext(opts),
+    clientRequestId: opts.client_request_id,
   };
 }
 
@@ -669,12 +698,18 @@ export class BrainBackend {
     opts: RememberOptions = {},
   ): Promise<RouteResponse<"POST /v1/memories">> {
     this.requireRememberSubject(opts.subject);
+    return wire(await this.sdk(opts.subject).encode(memoryWrite(content, opts)));
+  }
+
+  /** Store a correction and supersede the original in the same write. */
+  async supersedeMemory(
+    memoryId: string,
+    content: string,
+    opts: RememberOptions = {},
+  ): Promise<RouteResponse<"POST /v1/memories/{id}/supersede">> {
+    this.requireRememberSubject(opts.subject);
     return wire(
-      await this.sdk(opts.subject).encode({
-        text: content,
-        session: big(opts.session),
-        sourceContext: sourceContext(opts),
-      }),
+      await this.sdk(opts.subject).memorySupersede(memoryId, memoryWrite(content, opts)),
     );
   }
 
@@ -683,6 +718,7 @@ export class BrainBackend {
     query: string,
     opts: RecallOptions = {},
   ): Promise<RouteResponse<"POST /v1/recall">> {
+    const window = opts.time_window;
     return wire(
       await this.sdk().recall({
         query,
@@ -690,6 +726,12 @@ export class BrainBackend {
         subject: opts.subject,
         includeTrace: opts.include_trace,
         includeGraph: opts.include_graph,
+        speaker: opts.speaker,
+        timeWindow: window && {
+          fromUnixNanos: big(window.from_unix_nanos),
+          untilUnixNanos: big(window.until_unix_nanos),
+          referenceUnixNanos: big(window.reference_unix_nanos),
+        },
       }),
     );
   }
@@ -700,6 +742,18 @@ export class BrainBackend {
     hard: boolean,
   ): Promise<RouteResponse<"DELETE /v1/memories">> {
     return wire(await this.sdk().forget({ memoryId, hard }));
+  }
+
+  async restoreMemory(
+    memoryId: string,
+  ): Promise<RouteResponse<"POST /v1/memories/{id}/restore">> {
+    return wire(await this.sdk().memoryRestore(memoryId));
+  }
+
+  async reextractMemory(
+    memoryId: string,
+  ): Promise<RouteResponse<"POST /v1/memories/{id}/reextract">> {
+    return wire(await this.sdk().memoryReextract(memoryId));
   }
 
   /**
@@ -728,6 +782,10 @@ export class BrainBackend {
         cursor: opts.cursor,
         dir: opts.dir,
         state: opts.state,
+        q: opts.q,
+        speaker: opts.speaker,
+        ingestedFrom: opts.ingested_from,
+        ingestedTo: opts.ingested_to,
       }),
     );
   }
@@ -788,9 +846,57 @@ export class BrainBackend {
   }
 
   /** Full detail for one memory: the extracted graph, provenance, scoring. */
-  async inspectMemory(memoryId: string): Promise<InspectedMemory | MemoryInspectDto> {
+  async inspectMemory(
+    memoryId: string,
+    opts: {
+      section_limit?: number;
+      as_of?: MemoryTimestamp;
+      trace?: boolean;
+      limit?: number;
+      cursors?: MemoryInspectQuery["cursors"];
+    } = {},
+  ): Promise<InspectedMemory | MemoryInspectDto> {
     return summariseVector(
-      wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId)),
+      wire<MemoryInspectDto>(
+        await this.sdk().memoryInspect(memoryId, {
+          sectionLimit: opts.section_limit,
+          asOf: opts.as_of,
+          trace: opts.trace,
+          limit: opts.limit,
+          cursors: opts.cursors,
+        }),
+      ),
+    );
+  }
+
+  async memoryRecord(memoryId: string): Promise<RouteResponse<"GET /v1/memories/{id}">> {
+    return wire(await this.sdk().memoryGet(memoryId));
+  }
+
+  async memoryHistory(
+    memoryId: string,
+    query: MemoryHistoryQuery = {},
+  ): Promise<RouteResponse<"GET /v1/memories/{id}/history">> {
+    return wire(await this.sdk().memoryHistory(memoryId, query));
+  }
+
+  async memoryRelated(
+    memoryId: string,
+    query: MemoryRelatedQuery = {},
+  ): Promise<RouteResponse<"GET /v1/memories/{id}/related">> {
+    return wire(await this.sdk().memoryRelated(memoryId, query));
+  }
+
+  async memorySimilar(
+    memoryId: string,
+    opts: { limit?: number; min_score?: number; same_speaker?: boolean } = {},
+  ): Promise<RouteResponse<"GET /v1/memories/{id}/similar">> {
+    return wire(
+      await this.sdk().memorySimilar(memoryId, {
+        limit: opts.limit,
+        minScore: opts.min_score,
+        sameSpeaker: opts.same_speaker,
+      }),
     );
   }
 
@@ -807,7 +913,9 @@ export class BrainBackend {
         : EmbeddingCache.callerKey(this.credential, this.scope.space);
     const cached = cache?.get(caller, memoryId);
     if (cached !== undefined) return cached;
-    const raw = wire<MemoryInspectDto>(await this.sdk().memoryInspect(memoryId));
+    const raw = wire<MemoryInspectDto>(
+      await this.sdk().memoryInspect(memoryId, { include: "vector" }),
+    );
     const vector: unknown = raw.vector;
     if (!Array.isArray(vector) || vector.length === 0) return undefined;
     if (!vector.every((v) => typeof v === "number")) return undefined;
@@ -889,6 +997,7 @@ export class BrainBackend {
         includeMemories: opts.include_memories,
         includeMemoryEdges: opts.include_memory_edges,
         includeTombstoned: opts.include_tombstoned,
+        asOfUnixNanos: big(opts.as_of_unix_nanos),
       }),
     );
   }
@@ -960,6 +1069,8 @@ export class BrainBackend {
         maxDepth: opts.max_depth,
         maxNodes: opts.max_nodes,
         includeSuperseded: opts.include_superseded,
+        asOfUnixNanos: big(opts.as_of_unix_nanos),
+        includeQualified: opts.include_qualified,
       }),
     );
   }
@@ -977,6 +1088,7 @@ export class BrainBackend {
         type: opts.relation_type,
         includeSuperseded: opts.include_superseded,
         includeTombstoned: opts.include_tombstoned,
+        asOfUnixNanos: big(opts.as_of_unix_nanos),
       }),
     );
   }
@@ -1352,6 +1464,10 @@ export class BrainBackend {
     return wire(await this.sdk().listSessions(page));
   }
 
+  async getSession(sessionId: number): Promise<RouteResponse<"GET /v1/sessions/{id}">> {
+    return wire(await this.sdk().getSession(BigInt(sessionId)));
+  }
+
   /** Retire a session. Soft by default; `hard` erases it. */
   async deleteSession(
     sessionId: number,
@@ -1372,6 +1488,12 @@ export class BrainBackend {
     space: string,
   ): Promise<RouteResponse<"GET /v1/spaces/{space}/state">> {
     return wire(await this.sdk().spaceState(space));
+  }
+
+  async spaceStatus(
+    space: string,
+  ): Promise<RouteResponse<"GET /v1/spaces/{space}/status">> {
+    return wire(await this.sdk().spaceStatus(space));
   }
 
   /** Create a space under the caller's namespace. */
@@ -1404,6 +1526,12 @@ export class BrainBackend {
    *  never the key itself; the response shape has no field for one. */
   async getLlmCredential(): Promise<RouteResponse<"GET /v1/llm-credential">> {
     return wire(await this.sdk().getLlmCredential());
+  }
+
+  async getLlmCredentialDefaults(): Promise<
+    RouteResponse<"GET /v1/llm-credential/defaults">
+  > {
+    return wire(await this.sdk().getLlmCredentialDefaults());
   }
 
   /**

@@ -145,8 +145,9 @@ function gatewayHit(
   };
 }
 
-function reply(method: string, url: string): unknown {
-  if (url.startsWith("/v1/recall")) {
+function reply(method: string, url: URL): unknown {
+  const path = url.pathname;
+  if (path === "/v1/recall") {
     const memories = hits?.map((h) => ({
       ...gatewayHit(h.similarity, h.id, h.ingested, h.claims),
       ...h.fields,
@@ -169,7 +170,7 @@ function reply(method: string, url: string): unknown {
       receipt: RECEIPT,
     };
   }
-  if (url.startsWith("/v1/statements")) {
+  if (path === "/v1/statements") {
     return {
       statements: [
         {
@@ -198,19 +199,20 @@ function reply(method: string, url: string): unknown {
       receipt: RECEIPT,
     };
   }
-  const inspected = /^\/v1\/memories\/([^/]+)\/inspect$/.exec(url);
+  const inspected = /^\/v1\/memories\/([^/]+)\/inspect$/.exec(path);
   if (method === "GET" && inspected !== null) {
     const id = inspected[1] as string;
+    const vector = url.searchParams.get("include") === "vector" ? vectors[id] : undefined;
     return {
       memory_id: id,
       text: "t",
       sections: { links: { items: [], total: 0, truncated: false } },
       pending: [],
-      ...(vectors[id] === undefined ? {} : { vector: vectors[id] }),
+      ...(vector === undefined ? {} : { vector }),
       receipt: RECEIPT,
     };
   }
-  if (method === "POST" && url === "/v1/memories") {
+  if (method === "POST" && path === "/v1/memories") {
     return {
       memory_id: "77",
       was_deduplicated: false,
@@ -229,6 +231,15 @@ function reply(method: string, url: string): unknown {
       receipt: RECEIPT,
     };
   }
+  const superseded = /^\/v1\/memories\/(\d+)\/supersede$/.exec(path);
+  if (method === "POST" && superseded !== null) {
+    return {
+      memory_id: "77",
+      superseded_id: superseded[1],
+      lsn: "126",
+      pending_stages: [],
+    };
+  }
   return {
     memory_id: "41",
     was_already_forgotten: false,
@@ -245,11 +256,11 @@ beforeAll(async () => {
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString();
       const method = req.method ?? "";
-      const url = req.url ?? "";
-      seen.push({ method, url, body: raw ? JSON.parse(raw) : undefined });
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      seen.push({ method, url: url.pathname, body: raw ? JSON.parse(raw) : undefined });
       if (
         inspectRefused !== undefined &&
-        url === `/v1/memories/${inspectRefused}/inspect`
+        url.pathname === `/v1/memories/${inspectRefused}/inspect`
       ) {
         res.statusCode = 429;
         res.setHeader("content-type", "application/problem+json");
@@ -382,8 +393,7 @@ describe("the tools/list listing", () => {
     expect(tools.find((tool) => tool.name === "recall")?.description).toContain(
       "`claims`",
     );
-    // 81 KB before the listing was cut; every byte is paid on every turn.
-    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(41_500);
+    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(45_000);
   });
 
   it("still validates a bound the listing no longer shows", async () => {
@@ -761,7 +771,7 @@ describe("remember and near duplicates", () => {
     expect(seen.map((s) => s.url)).toEqual(["/v1/memories"]);
   });
 
-  it("replaces: stores the correction, then forgets the memory it corrects", async () => {
+  it("replaces: excludes the superseded memory from the near-duplicate check", async () => {
     hits = [
       { id: "41", similarity: 0.99 },
       { id: "52", similarity: 0.6 },
@@ -773,10 +783,8 @@ describe("remember and near duplicates", () => {
     expect(json).toEqual({ memory_id: "77", replaced: ["41"] });
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
       "POST /v1/recall",
-      "POST /v1/memories",
-      "DELETE /v1/memories",
+      "POST /v1/memories/41/supersede",
     ]);
-    expect(seen[2]?.body).toEqual({ memory_id: "41", hard: false });
   });
 
   it("replaces: forgets the wrong memory and writes nothing when a correct one exists", async () => {
@@ -813,7 +821,7 @@ describe("remember and near duplicates", () => {
     expect(json.note).toMatch(/could not be forgotten/);
   });
 
-  it("replaces with force: stores without checking, then forgets", async () => {
+  it("replaces with force: supersedes without checking for a duplicate", async () => {
     hits = [{ id: "316912650057928233952118636544", similarity: 0.99 }];
     const { json } = await call("remember", {
       content: "Standup is 10:00.",
@@ -821,12 +829,12 @@ describe("remember and near duplicates", () => {
       force: true,
     });
     expect(json).toEqual({ memory_id: "77", replaced: ["41"] });
-    expect(seen.map((s) => s.url)).toEqual(["/v1/memories", "/v1/memories"]);
+    expect(seen.map((s) => s.url)).toEqual(["/v1/memories/41/supersede"]);
   });
 });
 
 describe("replaces with several ids", () => {
-  it("stores one correction and forgets every memory it replaces", async () => {
+  it("reports the superseded memory alongside the forgotten memories", async () => {
     hits = [{ id: "41", similarity: 0.95 }];
     const { json } = await call("remember", {
       content: "Team-tasks uses pnpm, never npm.",
@@ -836,9 +844,9 @@ describe("replaces with several ids", () => {
     const forgets = seen
       .filter((s) => s.method === "DELETE")
       .map((s) => s.body?.memory_id);
-    expect(forgets.sort()).toEqual(["41", "42", "43"]);
+    expect(forgets.sort()).toEqual(["42", "43"]);
     expect(
-      seen.filter((s) => s.method === "POST" && s.url === "/v1/memories"),
+      seen.filter((s) => s.method === "POST" && s.url === "/v1/memories/41/supersede"),
     ).toHaveLength(1);
   });
 

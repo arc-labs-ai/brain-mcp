@@ -151,7 +151,7 @@ key, and run as a non-root user.
 
 ## Tools
 
-60 tools over the tenant surface. `?` marks an optional argument. No tool takes
+61 tools over the tenant surface. `?` marks an optional argument. No tool takes
 a customer or tenant id: the identity is the caller's credential, resolved
 server-side, so there is nothing for an agent to set — or to get wrong.
 
@@ -165,12 +165,14 @@ On a created space the graph is written only by extraction, `create_entity`
 and `create_relation`: entity updates, renames, merges, unmerges and deletes,
 relation supersedes and deletes, statement supersedes, deletes and retracts,
 `delete_space`, `delete_session` and `encode_vector` are refused with
-`is not supported on an exact space`. Nothing is superseded automatically; to
-correct a fact, `forget` the memory that states the wrong one when another
-stored memory already states the right one; otherwise `remember` the corrected
-one with `replaces` listing the wrong one and its duplicates (each is forgotten
-once the new one is stored), and optionally `create_statement` citing the new memory as `evidence`. A space that does not exist is created on first use when the key
-allows it.
+`is not supported on an exact space`. To correct a fact, `forget` the wrong
+memory when another stored memory already states the right fact. Otherwise,
+`remember` the correction with the wrong memory's id first in `replaces` and
+its duplicate ids after it. Brain stores the correction and supersedes the first
+memory atomically. The superseded memory stays in history and can be listed
+with `list_memories` and `state: "superseded"`. The remaining ids are forgotten
+after the write. You can cite the new memory as `evidence` in `create_statement`.
+A space that does not exist is created on first use when the key allows it.
 
 **Memory** — The core loop. Most agents only ever call the first three.
 
@@ -184,18 +186,22 @@ default.
 
 | Tool | Args | What it does |
 |---|---|---|
-| `remember` | `content`, `creator?`, `created_at?`, `session?`, `subject?`, `replaces?`, `force?` | Store a fact, event, or conversation turn. Brain extracts typed facts from it. `creator` names its author and `created_at` (ISO-8601 or unix nanoseconds) when it was said or written; both go in the write's `source_context`. Supply `subject` or configure a caller subject to name the end user it is filed under. Returns the memory id. It first recalls its own content: when one of the top 3 hits has a similarity of 0.9 or more it stores nothing and returns that memory as `existing`. `replaces` is a list of up to 20 memory ids: it stores one correction and forgets every memory listed (a recall hit's id and its `collapsed` ids retire a claim and all its duplicates); the check then skips those memories, and when another stored memory already says the correction it forgets the replaced ones, stores nothing and returns the other as `existing`. The result lists what was forgotten as `replaced` and each failure in `replace_failed`. `force` stores regardless. |
-| `recall` | `query`, `max_results?`, `subject?`, `include_graph?`, `include_trace?`, `detail?` | Retrieve the memories that answer a query, as `{memory_id, text, creator?, at, similarity}`, best first by Brain's ranking. That ranking fuses several retrievers and adjusts for recency and diversity, so `similarity` (the vector similarity alone) need not decrease down the list. An old fact and its correction can both appear. Hits stating the same claim are folded into one entry: two hits fold when their stored embeddings have a cosine of 0.70 or more and neither carries a number the other lacks (so "moved to 10:00" and "moved to 9:30" stay apart). The entry takes the rank of the group's best hit and shows its most recently stored member; `collapsed` lists the other ids. `claims` lists up to 4 distinct claim lines the hits evidence, merged across the folded group with the shown hit's first, and is omitted when they evidence none. Up to 20 results, recall fetches twice `max_results` from Brain so folding still fills the answer, and reads each shown hit's embedding (`GET /v1/memories/{id}/inspect`, cached per caller for the process's life); a refused read leaves the rest unfolded. Above 20 results and with `detail: "full"` nothing is folded. |
-| `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. The second half of correcting a fact, after `remember`ing the corrected one. |
-| `list_memories` | `limit?`, `cursor?`, `dir?`, `state?` | Page through what is stored in the caller's own space, newest first. Use when you need to see what exists rather than answer a question — recall is for questions, this is for inventory. |
-| `inspect_memory` | `memory_id` | Everything behind one memory: the typed facts extracted from it, its provenance, and how it scored. Use when an answer looks wrong and you need to see why that memory was or was not used. |
+| `remember` | `content`, `creator?`, `created_at?`, `session?`, `subject?`, `client_request_id?`, `replaces?`, `force?` | Store a fact, event, or conversation turn. `creator` and `created_at` (ISO-8601 or Unix nanoseconds) describe the source. Supply `subject` or configure a caller subject. `client_request_id` records your correlation id in provenance (1–128 UTF-8 bytes). When a near duplicate is found, returns it as `existing`. With `replaces` (up to 20 ids), the check skips those ids. If another memory already says the correction, the listed memories are forgotten. Otherwise the first id is superseded and the rest are forgotten. A successful write returns the new `memory_id`. `replaced` lists the superseded and forgotten ids, and `replace_failed` lists failed forgets. `force` skips the duplicate check. |
+| `recall` | `query`, `max_results?`, `subject?`, `include_graph?`, `include_trace?`, `speaker?`, `time_window?`, `detail?` | Retrieve the memories that answer a query, as `{memory_id, text, creator?, at, similarity}`, best first by Brain's ranking. That ranking fuses several retrievers and adjusts for recency and diversity, so `similarity` (the vector similarity alone) need not decrease down the list. An old fact and its correction can both appear. Hits stating the same claim are folded into one entry: two hits fold when their stored embeddings have a cosine of 0.70 or more and neither carries a number the other lacks (so "moved to 10:00" and "moved to 9:30" stay apart). The entry takes the rank of the group's best hit and shows its most recently stored member; `collapsed` lists the other ids. `claims` lists up to 4 distinct claim lines the hits evidence, merged across the folded group with the shown hit's first, and is omitted when they evidence none. Up to 20 results, recall fetches twice `max_results` from Brain so folding still fills the answer, and reads each shown hit's embedding (`GET /v1/memories/{id}/inspect?include=vector`, cached per caller for the process's life); a refused read leaves the rest unfolded. Above 20 results and with `detail: "full"` nothing is folded. |
+| `forget` | `memory_id`, `hard?` | Delete a specific memory. Soft by default (tombstone with a grace window); set hard=true to zero it immediately. Cascades to dependent facts. Use `memory_lifecycle` to restore a soft forget within its restore window. |
+| `list_memories` | `limit?`, `cursor?`, `dir?`, `state?`, `q?`, `speaker?`, `ingested_from?`, `ingested_to?`, `detail?` | Browse stored memories, newest first. Filter by text, speaker, lifecycle state or ingestion time. |
+| `inspect_memory` | `memory_id`, `view?`, view-specific args | `anatomy` (default) shows extracted facts, provenance, scoring and edges. It accepts `section_limit`, `as_of` and `trace`. With `trace: true`, use `limit` and per-collection `cursors` to page assertions and stage receipts. `record` returns the canonical record and lifecycle. `history` accepts `limit` and `cursor`. `related` also accepts `group`, which is required with a cursor. `similar` accepts `limit`, `min_score` and `same_speaker`. |
+| `memory_lifecycle` | `memory_id`, `action` | `restore` undoes soft `forget` within the restore window. `reextract` reruns extraction for one memory. |
 | `list_speakers` | `limit?`, `cursor?` | One page of the speaker names this space's current memories carry, as `{data: [{name}], meta}` — who is mentioned or remembered here. `limit` is 1 to 100 (Brain's default is 50); pass the previous page's `meta.next_cursor` as `cursor` and read on until it is absent. Each name is one the memory list's `speaker` filter accepts. The order is stable and carries no meaning. |
 | `memory_feedback` | `items` | After a recall, report what happened to each returned memory: 1 to 64 `{memory_id, verdict}` items, one per memory, with `verdict` `used`, `not_used`, or `wrong` for a memory whose content is false. A ranking signal for Brain, not a correction — a claim changes only by `remember` with `replaces`, a supersede or a retract. Returns `recorded`, the `unknown` ids the space does not hold (not recorded), and the `wrong_claims` statement ids the `wrong` memories evidence. |
 | `materialize_directives` | `top_k?`, `min_confidence?`, `categories?` | Render this workspace's learned standing instructions into a system-prompt block, with the statement ids behind each line. Call it once at the start of a session rather than recalling directives one at a time. Reads namespace data, not space memories. |
 | `encode_vector` | `text`, `vector`, `model_fingerprint`, `session?`, `kind?`, `salience_hint?`, `deduplicate?` | Store a memory whose embedding you already computed. **Almost certainly not what you want** — `remember` embeds with the model the workspace was indexed under. This is for a program driving the server: a bulk import. A vector from a different embedder is refused rather than stored as noise. Refused on a created space. |
 
 Recall searches the caller's own space. Use `subject` for a name such as `"Priya Nair"` to help rank matches
-without filtering them. Set `include_graph: true` to add each returned hit's
+without filtering them. Use `speaker` to filter by author and `time_window` to
+rank by when memories were said. Supply a range (`from_unix_nanos` inclusive
+and/or `until_unix_nanos` exclusive) or a `reference_unix_nanos` instant to
+anchor dates in the query. Set `include_graph: true` to add each returned hit's
 entities, statements and relations. Set `include_trace: true` to include the
 retrieval trace for diagnosis. Both switches are optional and default to off.
 
@@ -240,8 +246,8 @@ left out.
 | `list_entities` | `entity_type_id`, `limit?`, `cursor?` | Entities of one type. The type is required — listing across every type is refused rather than silently paged. |
 | `resolve_entity` | `candidate_name` | Map a surface form ('the Acme account', 'Priya') to the entity it refers to, or report no match. Use before creating, and before assuming two mentions are the same thing. |
 | `get_entity` | `entity_id` | One entity by id, with its canonical name, type and attributes. |
-| `traverse_entity` | `entity_id`, `depth?`, `limit?` | Walk outward from an entity along its relations. Use to answer 'what is connected to this, and how' without pulling the whole graph. |
-| `entity_relations` | `entity_id`, `limit?`, `cursor?` | The relations attached to one entity, without walking further out. |
+| `traverse_entity` | `entity_id`, `direction?`, `relation_types?`, `max_depth?`, `max_nodes?`, `include_superseded?`, `as_of_unix_nanos?`, `include_qualified?` | Walk from an entity along its relations. Filter by validity at an instant or include relations of any polarity or modality. |
+| `entity_relations` | `entity_id`, `limit?`, `cursor?`, `direction?`, `relation_type?`, `include_superseded?`, `include_tombstoned?`, `as_of_unix_nanos?`, `detail?` | The relations attached to one entity. Filter by validity at an instant. |
 | `update_entity` | `entity_id`, `canonical_name`, `aliases?`, `attributes?` | Refused on a created space. Elsewhere, replace an entity's fields **wholesale** — omitting `aliases` clears them. Read with `get_entity` first. For a name change prefer `rename_entity`. |
 | `rename_entity` | `entity_id`, `new_canonical_name` | Refused on a created space. Elsewhere, changes the canonical name and retains the replaced spelling as an alias. |
 | `merge_entities` | `survivor_entity_id`, `merged_entity_id`, `confidence?`, `reason?` | Refused on a created space. Elsewhere, fold a duplicate into the entity that remains. The direction is not symmetric; `unmerge_entity` is the way back. |
@@ -254,7 +260,7 @@ left out.
 |---|---|---|
 | `link` | `source`, `target`, `kind` | Connect two memories with a typed edge (caused, followed_by, derived_from, similar_to, contradicts, supports, references, part_of). Use when the relationship is real but neither memory states it. |
 | `unlink` | `source`, `target`, `kind` | Remove a typed edge between two memories. Idempotent. |
-| `graph` | `limit?`, `cursor?` | A page of the workspace's knowledge graph — entities and the relations between them. Use to see structure; use recall to answer a question. |
+| `graph` | `limit?`, `cursor?`, `include_statements?`, `include_memories?`, `include_memory_edges?`, `include_tombstoned?`, `as_of_unix_nanos?` | A page of the workspace's knowledge graph. Filter relations and statements by validity at an instant. |
 
 **Knowledge** — Read the statements and relations Brain extracted.
 
@@ -297,10 +303,10 @@ left out.
 | Tool | Args | What it does |
 |---|---|---|
 | `create_session` | `session_id`, `title?` | Provision a session so one conversation's memories can be told from another's. The id is yours to choose and the call is idempotent on it. |
-| `list_sessions` | `limit?`, `cursor?` | One page of the sessions in this workspace, most recently active first. |
+| `list_sessions` | `session_id?`, `limit?`, `cursor?` | With `session_id`, read one session and omit paging. Otherwise, page through the workspace's sessions, most recently active first. |
 | `delete_session` | `session_id`, `hard?` | Retire a session. Soft by default, which leaves its memories in place. Refused on a created space. |
 | `list_spaces` | `limit?`, `cursor?`, `ids?` | One page of the spaces this credential can see, by space id; `ids` (1-200 distinct `space_id`s) keeps only those, and one naming no space of the namespace is absent; `meta.cross_shard_complete: false` means the listing is partial. Reads namespace data, not space memories. It can be empty while your space exists; `whoami` says which one you write to. |
-| `space_state` | `space` (`space_id` from `whoami`) | Counts (memories, entities, relations, sessions) and stored bytes for the space the call addresses; a figure reads `unknown` while it rebuilds. |
+| `space_state` | `space` (`space_id` from `whoami`), `view?` | `state` (default) returns counts and stored bytes. A figure reads `unknown` while it rebuilds. `status` returns the settlement frontier and write failures. |
 | `create_space` | `metadata?` | Provision the space this connection addresses — the key's own, or the one named by `X-Brain-Space` / `BRAIN_SPACE` — and report its stats. A key allowed to create spaces creates one on first use, so this is rarely needed. Idempotent: `created: false` means it already existed. A space is an isolation boundary, unlike a session. |
 | `delete_space` | `confirm_space_id` | Erase the space this connection addresses — every memory, and the typed graph derived from it. Refused on a created space. No soft mode and nothing restores it. `confirm_space_id` is required and must equal the `space_id` `whoami` reports; a value that does not match is refused and deletes nothing. |
 | `subscribe_events` | `from_cursor?`, `include_history?`, `max_events?`, `wait_ms?`, `sessions?`, `memories?` | Read what changed since a point in the feed. Returns a **bounded slice and closes** — it does not stream. Pass the returned `final_cursor` back unchanged as `from_cursor` to resume after that position. The feed reports missed ranges as lag events. |
@@ -311,7 +317,7 @@ left out.
 |---|---|---|
 | `whoami` | — | Report the identity this connection runs as — the namespace and space your API key resolves to on the server. Call it first when anything looks like it is reading the wrong workspace. |
 | `capabilities` | — | What this deployment supports — limits and enabled extractor tiers. Use to check a limit before hitting it. |
-| `llm_credential_status` | — | Whether this workspace has an LLM provider key, and which provider and model it is for. Returns a display fingerprint, never the key. Use to confirm the cause when a write is refused for a missing key. |
+| `llm_credential_status` | `defaults?` | Read the installed provider and model, with a display fingerprint. With `defaults: true`, read the deployment's default model per provider, available before a key is registered. |
 | `verify_llm_credential` | — | Re-check the stored key by asking the provider. Takes nothing and sends no secret. A key that worked at registration can be revoked later, and without this the first sign is an opaque upstream failure on a write. |
 | `put_llm_credential` | `provider`, `model`, `api_key_env` | Install this workspace's provider key, so writes can be extracted. Takes the **name of an environment variable**, never a key — the handler reads it, so the secret never enters a tool argument. Verified with the provider before it is stored. **stdio only.** |
 | `delete_llm_credential` | — | Revoke the provider key. **Every subsequent write is refused** until one is registered again. Incident response, not cleanup. **stdio only.** |

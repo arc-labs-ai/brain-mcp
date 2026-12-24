@@ -58,11 +58,27 @@ export const workspaceTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "List sessions",
-      description: "This space's sessions, most recently active first.",
-      inputSchema: listPage,
+      description:
+        "Read one session by id or page through this space's sessions, most recently active first.",
+      inputSchema: {
+        ...listPage,
+        session_id: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe("Read this session. Omit limit and cursor."),
+      },
     },
-    async (backend, { limit, cursor }) => {
+    async (backend, { limit, cursor, session_id }) => {
+      if (session_id !== undefined && (limit !== undefined || cursor !== undefined)) {
+        return refuse(
+          "session_id cannot be combined with limit or cursor",
+          "omit the paging arguments to read one session",
+        );
+      }
       try {
+        if (session_id !== undefined) return ok(await backend.getSession(session_id));
         return ok(await backend.listSessions({ limit, cursor }));
       } catch (err) {
         return fail(err);
@@ -126,18 +142,24 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Space state",
       description:
-        "Counts (memories, entities, relations, sessions) and stored bytes for " +
-        "the space this call addresses. A figure reads `unknown` while it rebuilds.",
+        "`state` (default) shows counts and stored bytes for this space. " +
+        "A figure reads `unknown` while it rebuilds. `status` shows the " +
+        "settlement frontier and write failures.",
       inputSchema: {
         space: z
           .string()
           .min(1)
           .describe("The addressed space: `space_id` from `whoami`."),
+        view: z.enum(["state", "status"]).default("state"),
       },
     },
-    async (backend, { space }) => {
+    async (backend, { space, view }) => {
       try {
-        return ok(await backend.spaceState(space));
+        return ok(
+          view === "status"
+            ? await backend.spaceStatus(space)
+            : await backend.spaceState(space),
+        );
       } catch (err) {
         return fail(err);
       }

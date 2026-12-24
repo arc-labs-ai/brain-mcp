@@ -9,7 +9,13 @@ import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { detail, entity, page, relation, shaped } from "../brief.js";
 import { fail, ok } from "../result.js";
-import { cursor, endUserSubject, includeTombstoned, listPage } from "../schema.js";
+import {
+  cursor,
+  endUserSubject,
+  includeTombstoned,
+  listPage,
+  unixNanos,
+} from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
 export const entityTools: readonly ToolDefinition[] = [
@@ -209,6 +215,13 @@ export const entityTools: readonly ToolDefinition[] = [
           .describe("`namespace:name` types to follow; omitted follows all."),
         max_depth: z.number().int().min(1).max(5).optional().describe("Default 3."),
         max_nodes: z.number().int().min(1).max(1000).optional().describe("Default 100."),
+        as_of_unix_nanos: unixNanos
+          .optional()
+          .describe("Follow relations valid at this instant."),
+        include_qualified: z
+          .boolean()
+          .optional()
+          .describe("Follow relations of any polarity or modality."),
         include_superseded: z
           .boolean()
           .optional()
@@ -218,20 +231,9 @@ export const entityTools: readonly ToolDefinition[] = [
           ),
       },
     },
-    async (
-      backend,
-      { entity_id, direction, relation_types, max_depth, max_nodes, include_superseded },
-    ) => {
+    async (backend, { entity_id, ...options }) => {
       try {
-        return ok(
-          await backend.traverseEntity(entity_id, {
-            direction,
-            relation_types,
-            max_depth,
-            max_nodes,
-            include_superseded,
-          }),
-        );
+        return ok(await backend.traverseEntity(entity_id, options));
       } catch (err) {
         return fail(err);
       }
@@ -256,33 +258,17 @@ export const entityTools: readonly ToolDefinition[] = [
           .optional()
           .describe("`from` (default): it is the source; `to`: the target."),
         relation_type: z.string().min(1).optional().describe("A `namespace:name` type."),
+        as_of_unix_nanos: unixNanos
+          .optional()
+          .describe("Only relations valid at this instant."),
         include_superseded: z.boolean().optional(),
         include_tombstoned: includeTombstoned.optional(),
         detail,
       },
     },
-    async (
-      backend,
-      {
-        entity_id,
-        limit,
-        cursor,
-        direction,
-        relation_type,
-        include_superseded,
-        include_tombstoned,
-        detail,
-      },
-    ) => {
+    async (backend, { entity_id, detail, ...options }) => {
       try {
-        const listed = await backend.entityRelations(entity_id, {
-          limit,
-          cursor,
-          direction,
-          relation_type,
-          include_superseded,
-          include_tombstoned,
-        });
+        const listed = await backend.entityRelations(entity_id, options);
         return shaped(detail, listed, (v) => page(v, "relations", relation));
       } catch (err) {
         return fail(err);

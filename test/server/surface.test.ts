@@ -97,6 +97,7 @@ describe("brain-mcp server", () => {
         "llm_credential_status",
         "materialize_directives",
         "memory_feedback",
+        "memory_lifecycle",
         "merge_entities",
         "plan",
         "put_llm_credential",

@@ -5,6 +5,7 @@
  * surface is shaped this way and which operations are deliberately absent.
  */
 
+import type { InspectCollection, MemoryRelatedGroup } from "@brain-db/sdk/http";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import {
@@ -16,7 +17,7 @@ import {
   shaped,
 } from "../brief.js";
 import { ClaimFold, type FoldableHit, cosine } from "../collapse.js";
-import { fail, ok } from "../result.js";
+import { fail, ok, refuse } from "../result.js";
 import { cursor, endUserSubject, listPage, unixNanos } from "../schema.js";
 import { type ToolDefinition, defineTool } from "../surface.js";
 
@@ -71,20 +72,21 @@ async function nearDuplicate(
   return undefined;
 }
 
-/** The most ids one `remember` call forgets through `replaces`. */
+/** The most ids one `remember` call replaces. */
 const MAX_REPLACES = 20;
 
 /** The most verdicts one `memory_feedback` call carries; Brain refuses more. */
 const MAX_FEEDBACK_VERDICTS = 64;
 
 /**
- * Forget each of `memoryIds`, listing the forgotten under `replaced` and each
- * failure under `replace_failed`. A failure never stops the others.
+ * Report the superseded and forgotten ids under `replaced` and each failed
+ * forget under `replace_failed`. A failure never stops the others.
  */
 async function forgetReplaced(
   backend: BrainBackend,
   memoryIds: readonly string[],
   result: Record<string, unknown>,
+  supersededId?: string,
 ): Promise<void> {
   const replaced: string[] = [];
   const failed: string[] = [];
@@ -100,10 +102,64 @@ async function forgetReplaced(
       }
     }),
   );
-  if (replaced.length > 0)
-    result.replaced = memoryIds.filter((id) => replaced.includes(id));
+  const replacedIds = memoryIds.filter((id) => replaced.includes(id));
+  if (supersededId !== undefined) replacedIds.unshift(supersededId);
+  if (replacedIds.length > 0) result.replaced = replacedIds;
   if (failed.length > 0) result.replace_failed = failed;
 }
+
+const inspectCursor = z.string().min(1).optional();
+const inspectCursors = z.strictObject({
+  assertions: inspectCursor,
+  detect_findings: inspectCursor,
+  compose_used: inspectCursor,
+  compose_unused: inspectCursor,
+  compose_outcomes: inspectCursor,
+  admit_outcomes: inspectCursor,
+  admit_downgrades: inspectCursor,
+  admit_diagnostics: inspectCursor,
+} satisfies Record<InspectCollection, typeof inspectCursor>);
+
+const inspectLimit = z.number().int().min(1).max(0xffff_ffff).optional();
+const inspectHistory = { limit: inspectLimit, cursor: cursor.optional() };
+const inspectViews = {
+  anatomy: {
+    section_limit: z.number().int().min(1).max(200).optional(),
+    as_of: unixNanos.optional().describe("Read anatomy as of this instant."),
+    trace: z.boolean().optional().describe("Include source context and stage receipts."),
+    limit: inspectLimit,
+    cursors: inspectCursors
+      .optional()
+      .describe("Per-collection continuations. Requires trace."),
+  },
+  record: {},
+  history: inspectHistory,
+  related: {
+    ...inspectHistory,
+    group: z
+      .enum([
+        "shared_entity",
+        "shared_relation",
+        "contradicts",
+        "supersedes",
+        "superseded_by",
+        "same_exchange",
+      ] satisfies MemoryRelatedGroup["group"][])
+      .optional()
+      .describe("Related group to read. Required with a cursor."),
+  },
+  similar: {
+    limit: inspectLimit,
+    min_score: z.number().min(0).max(1).optional(),
+    same_speaker: z.boolean().optional(),
+  },
+};
+
+const speakerFilter = z
+  .string()
+  .min(1)
+  .optional()
+  .describe("Only memories by this speaker.");
 
 /** How many memories a recall returns when the caller does not say. */
 const DEFAULT_RECALL_RESULTS = 10;
@@ -189,9 +245,10 @@ export const memoryTools: readonly ToolDefinition[] = [
         "announce it. NEVER store secrets, file contents, what the repo " +
         "says, or a restatement. If a stored memory already says it, nothing " +
         "is stored and `existing` names it. To correct, pass the wrong " +
-        "memories' ids (with their `collapsed` ids) as `replaces`; they are " +
-        "forgotten. If a stored memory already says the correction, nothing " +
-        "new is stored. Provide subject unless the caller already has a configured subject.",
+        "memory's id first in `replaces` to supersede it and keep its history. " +
+        "Additional ids, such as `collapsed` ids, are forgotten. If a stored " +
+        "memory already says the correction, all listed ids are forgotten and nothing " +
+        "new is stored. Provide subject unless the caller has a configured subject.",
       inputSchema: {
         content: z
           .string()
@@ -206,7 +263,7 @@ export const memoryTools: readonly ToolDefinition[] = [
           .min(1)
           .max(MAX_REPLACES)
           .optional()
-          .describe("Ids this corrects; forgotten once it is stored."),
+          .describe("Supersede the first id and forget the rest."),
         force: z
           .boolean()
           .optional()
@@ -222,6 +279,16 @@ export const memoryTools: readonly ToolDefinition[] = [
           .describe(
             "When it was said or written, if not now. ISO-8601 or unix nanoseconds.",
           ),
+        client_request_id: z
+          .string()
+          .min(1)
+          .refine((id) => Buffer.byteLength(id, "utf8") <= 128, {
+            message: "client_request_id must be 1 to 128 UTF-8 bytes",
+          })
+          .optional()
+          .describe(
+            "Your correlation id, recorded in the memory's provenance. 1 to 128 UTF-8 bytes.",
+          ),
         subject: endUserSubject
           .optional()
           .describe(
@@ -231,7 +298,16 @@ export const memoryTools: readonly ToolDefinition[] = [
     },
     async (
       backend,
-      { content, creator, replaces, force, session, created_at, subject },
+      {
+        content,
+        creator,
+        replaces,
+        force,
+        session,
+        created_at,
+        client_request_id,
+        subject,
+      },
     ) => {
       try {
         backend.requireRememberSubject(subject);
@@ -256,18 +332,21 @@ export const memoryTools: readonly ToolDefinition[] = [
             return ok(result);
           }
         }
-        const written = await backend.remember(content, {
-          creator,
-          session,
-          created_at,
-          subject,
-        });
+        const opts = { creator, session, created_at, client_request_id, subject };
+        const [first, ...remaining] = replaces ?? [];
+        if (first !== undefined) {
+          const written = await backend.supersedeMemory(first, content, opts);
+          const result: Record<string, unknown> = { memory_id: written.memory_id };
+          const retired = [...new Set(remaining)].filter(
+            (id) =>
+              id !== first && id !== written.superseded_id && id !== written.memory_id,
+          );
+          await forgetReplaced(backend, retired, result, written.superseded_id);
+          return ok(result);
+        }
+        const written = await backend.remember(content, opts);
         const result: Record<string, unknown> = { memory_id: written.memory_id };
         if (written.was_deduplicated) result.was_deduplicated = true;
-        const retired = [...new Set(replaces ?? [])].filter(
-          (id) => id !== written.memory_id,
-        );
-        if (retired.length > 0) await forgetReplaced(backend, retired, result);
         return ok(result);
       } catch (err) {
         return fail(err);
@@ -284,21 +363,14 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Recall",
       description:
-        "The memories that answer a question: `memories` of " +
-        "{memory_id, text, creator?, at, similarity}, ranked by Brain, " +
-        "which weighs more than `similarity`. A fact and its correction can " +
-        "both appear: prefer the user's word over an agent's; ask when unclear. " +
-        "Same-claim hits fold into the newest; `collapsed` lists the rest. " +
-        "When present, `claims` lists up to four per entry as " +
-        "`holder · relation · value [qualifiers]`, and `sets` lists one holder's " +
-        "members under the readings a cue bound, each with its occurrence " +
-        'count. A cut set carries `truncation`: `"budget"` with the exact ' +
-        '`total`, or `"deadline"` with `total_at_least`, a lower bound; ' +
-        "an uncut set has none. " +
-        "Empty is a real answer. `evidence_complete: false`: more exists " +
-        "than returned; raise `max_results`. `degraded` (`semantic_partial`: " +
-        "timed out, `semantic_approximate`: approximate index): a memory may " +
-        "be missing. To browse, `list_memories`.",
+        "Answer a question with ranked `memories` of {memory_id, text, creator?, at, similarity}. " +
+        "A fact and its correction can both appear. Prefer the user's word and ask when unclear. " +
+        "Same-claim hits fold into the newest and `collapsed` lists the rest. " +
+        "`claims` lists up to four per hit. `sets` lists members and occurrence counts. " +
+        'Truncated sets give `"budget"` with an exact `total` or `"deadline"` with a `total_at_least` lower bound. ' +
+        "For `evidence_complete: false`, raise `max_results`. " +
+        "`degraded` means a memory may be missing (`semantic_partial` timed out, " +
+        "`semantic_approximate` used an approximate index). To browse, use `list_memories`.",
       inputSchema: {
         query: z.string().min(1).describe("What you want to know."),
         max_results: z.number().int().min(1).max(1000).optional(),
@@ -315,12 +387,32 @@ export const memoryTools: readonly ToolDefinition[] = [
           .boolean()
           .optional()
           .describe("Add the retrieval trace (~100 KB), to diagnose one bad answer."),
+        speaker: speakerFilter,
+        time_window: z
+          .strictObject({
+            from_unix_nanos: unixNanos.optional().describe("Inclusive said-at bound."),
+            until_unix_nanos: unixNanos.optional().describe("Exclusive said-at bound."),
+            reference_unix_nanos: unixNanos
+              .optional()
+              .describe("Instant for relative dates in the question."),
+          })
+          .optional()
+          .describe("Rank by time. Give a range or a reference instant."),
         detail,
       },
     },
     async (
       backend,
-      { query, max_results, subject, include_graph, include_trace, detail },
+      {
+        query,
+        max_results,
+        subject,
+        include_graph,
+        include_trace,
+        speaker,
+        time_window,
+        detail,
+      },
     ) => {
       try {
         const want = max_results ?? DEFAULT_RECALL_RESULTS;
@@ -331,6 +423,8 @@ export const memoryTools: readonly ToolDefinition[] = [
           subject,
           include_graph,
           include_trace,
+          speaker,
+          time_window,
         });
         if (!folding) return shaped(detail, answer, recallAnswer);
         return ok(await foldedRecall(backend, answer, want));
@@ -386,12 +480,16 @@ export const memoryTools: readonly ToolDefinition[] = [
           .enum(["current", "superseded", "forgotten"])
           .optional()
           .describe("Which memories: `current` (default), `superseded` or `forgotten`."),
+        q: z.string().optional().describe("Filter by text."),
+        speaker: speakerFilter,
+        ingested_from: unixNanos.optional().describe("Earliest ingestion time."),
+        ingested_to: unixNanos.optional().describe("Latest ingestion time."),
         detail,
       },
     },
-    async (backend, { limit, cursor, dir, state, detail }) => {
+    async (backend, { detail, ...filters }) => {
       try {
-        const listed = await backend.listMemories({ limit, cursor, dir, state });
+        const listed = await backend.listMemories(filters);
         return shaped(detail, listed, memoryPage);
       } catch (err) {
         return fail(err);
@@ -408,14 +506,111 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Inspect memory",
       description:
-        "Everything behind ONE memory: extracted facts, provenance, scoring, " + "edges.",
+        "Read ONE memory. `anatomy` (default) shows extracted facts, provenance, " +
+        "scoring and edges. Set `trace: true` for source context and paged " +
+        "assertions and stage receipts. `record` shows the canonical record and " +
+        "lifecycle. `history` pages changes. `related` groups memories by how " +
+        "they connect. `similar` ranks memories by similarity.",
+      strictInput: true,
       inputSchema: {
         memory_id: z.string().min(1),
+        view: z
+          .enum(["anatomy", "record", "history", "related", "similar"])
+          .default("anatomy"),
+        ...inspectViews.anatomy,
+        ...inspectViews.related,
+        ...inspectViews.similar,
       },
     },
-    async (backend, { memory_id }) => {
+    async (backend, { memory_id, view, ...options }) => {
+      const foreign = Object.keys(options).find(
+        (key) => !Object.hasOwn(inspectViews[view], key),
+      );
+      if (foreign !== undefined) {
+        return refuse(
+          `${foreign} is not accepted for the ${view} view`,
+          "remove the argument or select its view",
+        );
+      }
+      const {
+        section_limit,
+        as_of,
+        trace,
+        limit,
+        cursors,
+        cursor,
+        group,
+        min_score,
+        same_speaker,
+      } = options;
+      if (
+        view === "anatomy" &&
+        trace !== true &&
+        (limit !== undefined || cursors !== undefined)
+      ) {
+        return refuse(
+          "anatomy paging requires trace: true",
+          "enable trace or omit limit and cursors",
+        );
+      }
+      if (view !== "anatomy" && limit !== undefined && limit > 100) {
+        return refuse(
+          "limit must be at most 100 for this view",
+          "use a limit from 1 to 100",
+        );
+      }
       try {
-        return ok(await backend.inspectMemory(memory_id));
+        switch (view) {
+          case "anatomy":
+            return ok(
+              await backend.inspectMemory(memory_id, {
+                section_limit,
+                as_of,
+                trace,
+                limit,
+                cursors,
+              }),
+            );
+          case "record":
+            return ok(await backend.memoryRecord(memory_id));
+          case "history":
+            return ok(await backend.memoryHistory(memory_id, { limit, cursor }));
+          case "related":
+            return ok(await backend.memoryRelated(memory_id, { group, limit, cursor }));
+          case "similar":
+            return ok(
+              await backend.memorySimilar(memory_id, { limit, min_score, same_speaker }),
+            );
+        }
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  ),
+  defineTool(
+    "memory_lifecycle",
+    {
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      title: "Memory lifecycle",
+      description:
+        "`restore` undoes a soft `forget` within the restore window. " +
+        "`reextract` reruns extraction for one memory.",
+      inputSchema: {
+        memory_id: z.string().min(1),
+        action: z.enum(["restore", "reextract"]),
+      },
+    },
+    async (backend, { memory_id, action }) => {
+      try {
+        return ok(
+          action === "restore"
+            ? await backend.restoreMemory(memory_id)
+            : await backend.reextractMemory(memory_id),
+        );
       } catch (err) {
         return fail(err);
       }

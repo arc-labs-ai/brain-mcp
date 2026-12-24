@@ -102,6 +102,43 @@ export function edgeResponse(method: string, path: string): unknown {
     };
   }
   if (path === "/v1/memories/feedback" && method === "POST") return FEEDBACK;
+  const memory = /^\/v1\/memories\/(\d+)(?:\/(\w+))?$/.exec(path);
+  if (memory !== null) {
+    const [, memoryId, action] = memory;
+    switch (action) {
+      case "history":
+      case "related":
+        return { data: [], meta: {} };
+      case "similar":
+        return { data: [], meta: { incomplete: false } };
+      case "restore":
+        return { memory_id: memoryId, outcome: "restored" };
+      case "reextract":
+        return { memory_id: memoryId, outcome: "queued", write_lsn: "3" };
+      case "supersede":
+        return { memory_id: "77", superseded_id: memoryId, lsn: "3", pending_stages: [] };
+      case undefined:
+        return {
+          memory_id: memoryId,
+          text: "t",
+          kind: "episodic",
+          speaker: null,
+          space_id: "s",
+          session_id: null,
+          session_ordinal: null,
+          lifecycle: { state: "superseded", superseded_by: "77" },
+          ingested_at: "1",
+          salience_now: 0.5,
+          salience_initial: 0.5,
+          counts: { state: "unknown", reason: "unavailable" },
+          text_len: 1,
+          lsn: "1",
+          stored_at: 1,
+          superseded_by: "77",
+          pipeline: null,
+        };
+    }
+  }
   if (path === "/v1/memories" && method === "GET") {
     return { data: [], meta: { total: { exactness: "exact", value: 0 } } };
   }
@@ -131,6 +168,50 @@ export function edgeResponse(method: string, path: string): unknown {
       stored_bytes: unknown,
       stats_epoch: 0,
     };
+  }
+  if (/^\/v1\/spaces\/[^/]+\/status$/.test(path)) {
+    return {
+      accepted_write_lsn: "2",
+      settled_through_lsn: "2",
+      settled: true,
+      embedding_pending: 0,
+      extraction_pending: 0,
+      entity_resolution_pending: 0,
+      statement_indexing_pending: 0,
+      lexical_publication_pending: 0,
+      statement_vectors_queued: 0,
+      statement_vectors_in_flight: 0,
+      auto_edges_pending: 0,
+      temporal_edges_pending: 0,
+      failed_writes: 0,
+      first_failure: null,
+      latest_failure: null,
+      schema_rederivation: {
+        schema_generation_id: "00".repeat(32),
+        state: "idle",
+        scan_complete: true,
+        examined: "0",
+        replaced: "0",
+        skipped: "0",
+        pending: "0",
+        failed: "0",
+      },
+      processing_lag: 0,
+      processing_lag_budget: 100,
+    };
+  }
+  const session = /^\/v1\/sessions\/(\d+)$/.exec(path);
+  if (method === "GET" && session !== null) {
+    return {
+      session_id: session[1],
+      title: "Planning",
+      memory_count: 2,
+      created_at: 1,
+      last_active: 7,
+    };
+  }
+  if (path === "/v1/llm-credential/defaults") {
+    return { openai: "gpt-4o-mini", anthropic: "claude-haiku-4-5" };
   }
   if (method === "GET" && path in LIST_PAGES) return LIST_PAGES[path];
   return undefined;

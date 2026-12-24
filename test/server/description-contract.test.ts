@@ -82,14 +82,14 @@ describe("descriptions and defaults match the wire contract", () => {
     expect(relationProps.properties?.description).toContain("Refused on a created space");
   });
 
-  it("promises no automatic supersession on the core loop", async () => {
+  it("describes supersession only for explicit memory replacement", async () => {
     const describedAs = new Map(
       (await listTools()).map((t) => [t.name, t.description ?? ""]),
     );
-    for (const name of ["remember", "recall", "forget"]) {
+    for (const name of ["recall", "forget"]) {
       expect(describedAs.get(name), name).not.toMatch(/supersed|resolved server-side/i);
     }
-    expect(describedAs.get("remember")).toContain("`replaces`");
+    expect(describedAs.get("remember")).toContain("first in `replaces` to supersede");
     expect(describedAs.get("resolve_entity")).not.toContain("duplicate is an error");
   });
 

@@ -123,12 +123,17 @@ export const identityTools: readonly ToolDefinition[] = [
       title: "LLM provider key status",
       description:
         "Whether this workspace has an LLM provider key, for which provider " +
-        "and model. Never returns the key.",
-      inputSchema: {},
+        "and model. Never returns the key. Set `defaults: true` for the deployment's " +
+        "default model per provider, available before a key is registered.",
+      inputSchema: { defaults: z.boolean().optional() },
     },
-    async (backend) => {
+    async (backend, { defaults }) => {
       try {
-        return ok(await backend.getLlmCredential());
+        return ok(
+          defaults
+            ? await backend.getLlmCredentialDefaults()
+            : await backend.getLlmCredential(),
+        );
       } catch (err) {
         return fail(err);
       }
