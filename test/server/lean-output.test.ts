@@ -432,6 +432,8 @@ describe("read results are brief by default", () => {
     ["graph_walk", 5],
     ["semantic_partial", 5],
     ["semantic_partial", 21],
+    ["slots_partial", 5],
+    ["slots_partial", 21],
     ["semantic_approximate", 5],
     ["semantic_approximate", 21],
   ] as const)(

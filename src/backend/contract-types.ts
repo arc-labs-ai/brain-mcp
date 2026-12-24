@@ -1607,7 +1607,8 @@ export type RecallDegradedDto =
   | "semantic_unavailable"
   | "graph_walk"
   | "semantic_partial"
-  | "semantic_approximate";
+  | "semantic_approximate"
+  | "slots_partial";
 
 export interface RecallEdgeDto {
   target: string;
@@ -2264,6 +2265,7 @@ export type RecallTraceStop =
 
 export interface RecallTraceVectorPlanDto {
   path: VectorPathDto;
+  regime: VectorRegimeDto;
   ef: number | null;
   rows: number | null;
   estimate_micros: number | null;
@@ -3003,6 +3005,13 @@ export interface UnmergeEntityResponseDto {
 }
 
 export type VectorPathDto = "exact" | "ann" | "exact_bounded";
+
+export type VectorRegimeDto =
+  | "unfiltered"
+  | "scan_filtered"
+  | "over_matches"
+  | "match_aware"
+  | "deepened";
 
 export type WantWire = "Singular" | "Set" | "Scalar" | "Passages";
 

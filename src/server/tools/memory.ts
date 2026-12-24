@@ -370,6 +370,7 @@ export const memoryTools: readonly ToolDefinition[] = [
         'Truncated sets give `"budget"` with an exact `total` or `"deadline"` with a `total_at_least` lower bound. ' +
         "For `evidence_complete: false`, raise `max_results`. " +
         "`degraded` means a memory may be missing (`semantic_partial` timed out, " +
+        "`slots_partial` bound only some named subjects, " +
         "`semantic_approximate` used an approximate index). To browse, use `list_memories`.",
       inputSchema: {
         query: z.string().min(1).describe("What you want to know."),
