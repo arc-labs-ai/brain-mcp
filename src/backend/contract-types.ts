@@ -396,6 +396,8 @@ export type DropReasonDto =
   | "diversity"
   | "lane_declined";
 
+export type EdgeDirectionWire = "Outgoing" | "Incoming";
+
 export type EdgeEndKindDto = "memory" | "entity" | "unknown";
 
 export interface EdgeEventDto {
@@ -1387,6 +1389,17 @@ export type Modality =
   | "recommended"
   | "asked";
 
+export interface MultihopRecallTraceDto {
+  identity: RecallTraceIdentityDto;
+  slots?: RecallTraceSectionDtoOfRecallTraceSlotDto;
+  clauses?: RecallTraceSectionDtoOfRecallTraceClause;
+  lanes?: RecallTraceSectionDtoOfRecallTraceLaneBudget;
+  dispositions?: RecallTraceSectionDtoOfRecallTraceDispositionDto;
+  ranks?: RecallTraceSectionDtoOfRecallTraceRanksDto;
+  coverage?: RecallTraceSectionDtoOfRecallTraceCoverageRowDto;
+  hydration?: RecallTraceSectionDtoOfRecallTraceHydrationDto;
+}
+
 export interface OpenRelationLabelDto {
   text: string;
   definition: string;
@@ -1790,6 +1803,10 @@ export interface RecallStatementDto {
   event_at_unix_nanos?: number;
 }
 
+export type RecallTraceAdmission =
+  | { status: "admitted" }
+  | { status: "refused"; reason: RecallTraceRefusal };
+
 export interface RecallTraceAssemblyDto {
   graph_only: string[];
   statement_sourced: RecallTraceStatementSourceDto[];
@@ -1804,6 +1821,42 @@ export interface RecallTraceCandidateDto {
   score: number;
 }
 
+export interface RecallTraceClause {
+  lane: RecallTraceLane;
+  field: TracePostingField;
+  occurrence: RecallTraceClauseOccurrence;
+  kind: RecallTraceClauseKind;
+  label?: string;
+}
+
+export type RecallTraceClauseKind =
+  | { kind: "term" }
+  | { kind: "phrase"; slop: number }
+  | { kind: "filter" };
+
+export type RecallTraceClauseOccurrence = "required" | "optional" | "excluded";
+
+export interface RecallTraceCosineScaleDto {
+  answering: number;
+  other: number;
+  floor: number | null;
+}
+
+export type RecallTraceCoverageDecision =
+  | "adds_evidence"
+  | "fills_remaining_slot"
+  | "repeated_window"
+  | "no_new_evidence"
+  | "outside_limit"
+  | "unrenderable";
+
+export interface RecallTraceCoverageRowDto {
+  memory_id: string;
+  window_anchor_id: string;
+  decision: RecallTraceCoverageDecision;
+  new_evidence?: RecallTraceSectionDtoOfTraceEvidenceIdDto;
+}
+
 export interface RecallTraceDiagnosticsDto {
   lexical_terms: string[];
   scorer_promotions: RecallTraceScorerPromotionDto[];
@@ -1811,7 +1864,19 @@ export interface RecallTraceDiagnosticsDto {
   graph_seed_ids: string[];
   graph_peer_ids: string[];
   graph_truncations: number;
+  multihop?: MultihopRecallTraceDto;
+  relevance?: RecallTraceRelevanceDto;
   omitted_evidence: RecallTraceEvidencePartDto[];
+}
+
+export interface RecallTraceDispositionDto {
+  lane: RecallTraceLane;
+  admission: RecallTraceAdmission;
+  count: number;
+  source_memory_id?: string;
+  document_id?: string;
+  document_kind?: TraceDocumentKind;
+  evidence?: TraceEvidenceIdDto;
 }
 
 export interface RecallTraceDto {
@@ -1878,6 +1943,19 @@ export interface RecallTraceGapDto {
   reason: DropReasonDto | null;
 }
 
+export interface RecallTraceHitEvidenceDto {
+  memory_id: string;
+  cosine: number | null;
+  memory: number | null;
+  question_cosine: number | null;
+  question: number | null;
+  statement_cosine: number | null;
+  statement: number | null;
+  terms: number | null;
+  structured: boolean;
+  confidence: number;
+}
+
 export interface RecallTraceHopDto {
   reads: number;
   hubs_skipped: number;
@@ -1896,6 +1974,32 @@ export interface RecallTraceHopPathDto {
   admitted: boolean;
 }
 
+export interface RecallTraceHydrationDto {
+  window_anchor_id: string;
+  outcome: RecallTraceHydrationOutcome;
+  tokens_used: number;
+  witnesses?: RecallTraceSectionDtoOfTraceCitationDto;
+}
+
+export type RecallTraceHydrationOutcome =
+  | "returned"
+  | "trimmed_for_budget"
+  | "duplicate"
+  | "not_visible"
+  | "not_live"
+  | "missing"
+  | "deadline";
+
+export interface RecallTraceIdentityDto {
+  build_id: string;
+  query_id: string;
+  namespace_id: string;
+  space_id: string;
+  generation_id: string;
+  records_frontier: number;
+  overlay?: RecallTraceOverlayDto;
+}
+
 export type RecallTraceLane =
   | "semantic"
   | "memory_lexical"
@@ -1908,6 +2012,32 @@ export type RecallTraceLane =
   | "occurrence_walk"
   | "coverage"
   | "hydration";
+
+export interface RecallTraceLaneBudget {
+  lane: RecallTraceLane;
+  statement_bucket?: RecallTraceStatementBucket;
+  backend?: TraceReadBackend;
+  lexical_fallback?: RecallTraceLexicalFallback;
+  work: RecallTraceWork;
+  ceiling: number;
+  consumed: number;
+  first_stop?: RecallTraceStop;
+}
+
+export type RecallTraceLexicalFallback =
+  | "no_reader"
+  | "search_failed"
+  | "query_rejected"
+  | "search_timed_out"
+  | "unproven_frontier"
+  | "records_frontier_unavailable"
+  | "wrong_generation"
+  | "ahead_of_records"
+  | "regressed"
+  | "malformed_hits"
+  | "inconsistent_covered_hit"
+  | "shortlist_limit"
+  | "missing_covered_match";
 
 export interface RecallTraceMatchedQuestionDto {
   memory_id: string;
@@ -1931,9 +2061,43 @@ export interface RecallTraceOccurrenceDto {
   hop: RecallTraceHopDto;
 }
 
+export interface RecallTraceOverlayDto {
+  transaction_id: string;
+  frontier: number;
+}
+
 export interface RecallTraceProjectorDropDto {
   item: TraceItemDto;
   cause: ProjectorDropCauseDto;
+}
+
+export interface RecallTraceRanksDto {
+  memory_id: string;
+  backend?: TraceReadBackend;
+  lane?: RecallTraceLane;
+  raw_rank?: number;
+  fused_rank?: number;
+  weighted_rank?: number;
+}
+
+export type RecallTraceRefusal =
+  | "unresolved_slot"
+  | "subject_mismatch"
+  | "relation_mismatch"
+  | "missing_evidence"
+  | "not_visible"
+  | "not_live"
+  | "outside_time"
+  | "duplicate"
+  | "work_limit"
+  | "deadline";
+
+export interface RecallTraceRelevanceDto {
+  verdict: RecallRelevanceDto;
+  memory_scale: RecallTraceCosineScaleDto | null;
+  question_scale: RecallTraceCosineScaleDto | null;
+  statement_scale: RecallTraceCosineScaleDto | null;
+  hits: RecallTraceHitEvidenceDto[];
 }
 
 export interface RecallTraceRerankDto {
@@ -1972,6 +2136,92 @@ export interface RecallTraceScorerPromotionDto {
   memory_ids: string[];
 }
 
+export interface RecallTraceSectionDtoOfRecallTraceClause {
+  observed: number;
+  rows: RecallTraceClause[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceCoverageRowDto {
+  observed: number;
+  rows: RecallTraceCoverageRowDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceDispositionDto {
+  observed: number;
+  rows: RecallTraceDispositionDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceHydrationDto {
+  observed: number;
+  rows: RecallTraceHydrationDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceLaneBudget {
+  observed: number;
+  rows: RecallTraceLaneBudget[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceRanksDto {
+  observed: number;
+  rows: RecallTraceRanksDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfRecallTraceSlotDto {
+  observed: number;
+  rows: RecallTraceSlotDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfTraceCitationDto {
+  observed: number;
+  rows: TraceCitationDto[];
+  truncated: boolean;
+}
+
+export interface RecallTraceSectionDtoOfTraceEvidenceIdDto {
+  observed: number;
+  rows: TraceEvidenceIdDto[];
+  truncated: boolean;
+}
+
+export type RecallTraceSlotDto =
+  | {
+      kind: "subject";
+      operand: number;
+      direction?: EdgeDirectionWire;
+      resolution: RecallTraceSlotResolutionDtoOfString;
+    }
+  | { kind: "relation"; resolution: RecallTraceSlotResolutionDtoOfInt }
+  | { kind: "answer_type"; resolution: RecallTraceSlotResolutionDtoOfInt }
+  | { kind: "time"; resolution: RecallTraceSlotResolutionDtoOfTraceTimeBounds }
+  | { kind: "shape"; resolution: RecallTraceSlotResolutionDtoOfWantWire };
+
+export type RecallTraceSlotResolutionDtoOfInt =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: number }
+  | { status: "resolved"; value: number };
+
+export type RecallTraceSlotResolutionDtoOfString =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: number }
+  | { status: "resolved"; value: string };
+
+export type RecallTraceSlotResolutionDtoOfTraceTimeBounds =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: number }
+  | { status: "resolved"; value: TraceTimeBounds };
+
+export type RecallTraceSlotResolutionDtoOfWantWire =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: number }
+  | { status: "resolved"; value: WantWire };
+
 export interface RecallTraceSpaceReadDto {
   space_id: string | null;
   tip: RecallTraceSpaceTipDto | null;
@@ -1991,12 +2241,26 @@ export interface RecallTraceSpaceTipDto {
   rows: number;
 }
 
+export type RecallTraceStatementBucket =
+  | "facts"
+  | "occurrence_and_relationship_documents"
+  | "generated_questions";
+
 export interface RecallTraceStatementSourceDto {
   memory_id: string;
   statement_id: string;
   fused_rank: number;
   fused_score: number;
 }
+
+export type RecallTraceStop =
+  | "work_limit"
+  | "candidate_limit"
+  | "evidence_limit"
+  | "window_limit"
+  | "token_limit"
+  | "deadline"
+  | "cancelled";
 
 export interface RecallTraceVectorPlanDto {
   path: VectorPathDto;
@@ -2045,6 +2309,15 @@ export interface RecallTraceWalkStop {
   reason: PathStopWire;
   depth: number;
 }
+
+export type RecallTraceWork =
+  | "candidates"
+  | "posting_visits"
+  | "evidence_lookups"
+  | "decoded_citations"
+  | "edge_visits"
+  | "windows"
+  | "tokens";
 
 export interface ReceiptRowsOfAdmissionDiagnostic {
   rows: AdmissionDiagnostic[];
@@ -2443,17 +2716,6 @@ export interface StageArtifactDto {
   receipt?: DerivationReceiptDto;
 }
 
-export type StageEventDto =
-  | { type: "auto_edge"; edges_written: number }
-  | { type: "temporal_edge"; edges_written: number }
-  | {
-      type: "extractor";
-      entity_count: number;
-      statement_count: number;
-      relation_count: number;
-      error_message: string;
-    };
-
 export interface StageGraphDto {
   nodes: StageGraphNodeDto[];
   edges: StageGraphEdgeDto[];
@@ -2588,9 +2850,6 @@ export interface SubscriptionEventDto {
   lsn: string;
   graph?: GraphEventDto;
   edge?: EdgeEventDto;
-  stage_kind?: string;
-  stage_outcome?: string;
-  stage?: StageEventDto;
 }
 
 /** Answers POST /v1/relations/{id}/supersede. */
@@ -2647,6 +2906,19 @@ export interface TombstoneStatementResponseDto {
   tombstoned_at_unix_nanos: number;
 }
 
+export interface TraceCitationDto {
+  memory_id: string;
+  span: TraceSpanDto;
+}
+
+export type TraceDocumentKind = "occurrence" | "relationship" | "generated_question";
+
+export type TraceEvidenceIdDto =
+  | { memory: string }
+  | { fact: string }
+  | { event: string }
+  | { episode: string };
+
 export interface TraceItemDto {
   kind: TraceItemKindDto;
   id: string;
@@ -2654,7 +2926,34 @@ export interface TraceItemDto {
 
 export type TraceItemKindDto = "memory" | "statement" | "entity" | "relation";
 
+export type TracePostingField =
+  | "body"
+  | "keyword"
+  | "memory_kind"
+  | "speaker"
+  | "session"
+  | "record_time"
+  | "event_time"
+  | "entity"
+  | "subject"
+  | "predicate"
+  | "object"
+  | "role"
+  | "question";
+
+export type TraceReadBackend = "records" | "native_postings" | "tantivy";
+
+export interface TraceSpanDto {
+  start: number;
+  end: number;
+}
+
 export type TraceStatusDto = "ok" | "skipped" | "failed" | "timeout";
+
+export interface TraceTimeBounds {
+  from_unix_nanos?: number;
+  until_unix_nanos?: number;
+}
 
 export interface TraversalNodeDto {
   entity_id: string;
@@ -2704,6 +3003,8 @@ export interface UnmergeEntityResponseDto {
 }
 
 export type VectorPathDto = "exact" | "ann" | "exact_bounded";
+
+export type WantWire = "Singular" | "Set" | "Scalar" | "Passages";
 
 /** Answers GET /v1/whoami. */
 export interface WhoamiDto {
