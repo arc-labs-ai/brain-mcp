@@ -353,7 +353,9 @@ export function relation(value: unknown): Row {
 
 /**
  * A recall answer: the hits, plus `evidence_complete` only when it is false
- * (the one case an agent acts on), and claims, sets or a trace when present.
+ * (the one case an agent acts on), and `degraded`, claims, sets or a trace
+ * when present. `degraded` names the part of the read the answer was served
+ * without, so a missing hit can mean the read was cut, not that nothing exists.
  */
 export function recallAnswer(value: unknown, memories?: Row[]): Row {
   const r = row(value);
@@ -362,6 +364,7 @@ export function recallAnswer(value: unknown, memories?: Row[]): Row {
   return present({
     memories: memories ?? rows(r.memories).map((hit) => recallHit(hit)),
     evidence_complete: r.evidence_complete === false ? false : undefined,
+    degraded: r.degraded,
     claims,
     sets: sets.length > 0 ? sets : undefined,
     trace: r.trace,

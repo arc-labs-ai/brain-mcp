@@ -12,6 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type {
+  RecallDegradedDto,
   RecallHitClaimDto,
   RecallSetDto,
 } from "../../src/backend/contract-types.js";
@@ -42,6 +43,8 @@ let hits:
   | undefined;
 /** When set, the fake recall answers with these sets. */
 let sets: RecallSetDto[] = [];
+/** When set, the fake recall reports this degraded marker. */
+let degraded: RecallDegradedDto | undefined;
 /** When set, the fake gateway refuses every call for rate with this `Retry-After`. */
 let limitedFor: number | undefined;
 /** When true, the fake gateway refuses every forget as not found. */
@@ -162,6 +165,7 @@ function reply(method: string, url: string): unknown {
       estimated_remaining: 0,
       settled_through_lsn: "125",
       accepted_write_lsn: "125",
+      ...(degraded === undefined ? {} : { degraded }),
       receipt: RECEIPT,
     };
   }
@@ -309,6 +313,7 @@ beforeEach(() => {
   topScore = 0.5;
   hits = undefined;
   sets = [];
+  degraded = undefined;
   forgetFails = false;
   vectors = {};
   inspectRefused = undefined;
@@ -410,6 +415,31 @@ describe("read results are brief by default", () => {
       ],
     });
     expect(text).not.toContain("\n");
+  });
+
+  it.each([
+    ["semantic_unavailable", 5],
+    ["graph_walk", 5],
+    ["semantic_partial", 5],
+    ["semantic_partial", 21],
+    ["semantic_approximate", 5],
+    ["semantic_approximate", 21],
+  ] as const)(
+    "recall keeps degraded %s in the brief answer (max_results %i)",
+    async (marker, max) => {
+      degraded = marker;
+      const { json } = await call("recall", {
+        query: "when is the standup",
+        max_results: max,
+      });
+      expect(json.degraded).toBe(marker);
+      expect(json.memories).toHaveLength(1);
+    },
+  );
+
+  it("recall omits degraded when the read was whole", async () => {
+    const { json } = await call("recall", { query: "when is the standup" });
+    expect(json).not.toHaveProperty("degraded");
   });
 
   it.each([10, 21])(

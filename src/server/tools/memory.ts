@@ -284,20 +284,21 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Recall",
       description:
-        "Ask a question, get the memories that answer it: `memories` of " +
-        "{memory_id, text, creator?, at, similarity}, best first by Brain's ranking, " +
-        "which weighs more than `similarity`. An old fact and its correction " +
-        "can both appear: prefer what the user stated over what an agent " +
-        "recorded, and ask when unclear. Hits stating one claim are folded " +
-        "into the newest; `collapsed` lists the others' ids. " +
+        "The memories that answer a question: `memories` of " +
+        "{memory_id, text, creator?, at, similarity}, ranked by Brain, " +
+        "which weighs more than `similarity`. A fact and its correction can " +
+        "both appear: prefer the user's word over an agent's; ask when unclear. " +
+        "Same-claim hits fold into the newest; `collapsed` lists the rest. " +
         "When present, `claims` lists up to four per entry as " +
-        "`holder · relation · value [qualifiers]`, and `sets` lists what one holder " +
-        "has under the readings a cue bound, each member with its occurrence " +
+        "`holder · relation · value [qualifiers]`, and `sets` lists one holder's " +
+        "members under the readings a cue bound, each with its occurrence " +
         'count. A cut set carries `truncation`: `"budget"` with the exact ' +
-        'member `total`, or `"deadline"` with `total_at_least`, a lower bound; ' +
-        "an uncut set has none of the three. " +
+        '`total`, or `"deadline"` with `total_at_least`, a lower bound; ' +
+        "an uncut set has none. " +
         "Empty is a real answer. `evidence_complete: false`: more exists " +
-        "than returned; raise `max_results`. To browse, `list_memories`.",
+        "than returned; raise `max_results`. `degraded` (`semantic_partial`: " +
+        "timed out, `semantic_approximate`: approximate index): a memory may " +
+        "be missing. To browse, `list_memories`.",
       inputSchema: {
         query: z.string().min(1).describe("What you want to know."),
         max_results: z.number().int().min(1).max(1000).optional(),

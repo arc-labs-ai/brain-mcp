@@ -1590,7 +1590,11 @@ export type RecallClaimValueDto =
   | { type: "quantity"; value: string; high: string | null; unit: string | null }
   | { type: "time"; stated: string };
 
-export type RecallDegradedDto = "semantic_unavailable" | "graph_walk";
+export type RecallDegradedDto =
+  | "semantic_unavailable"
+  | "graph_walk"
+  | "semantic_partial"
+  | "semantic_approximate";
 
 export interface RecallEdgeDto {
   target: string;
@@ -1974,10 +1978,12 @@ export interface RecallTraceSpaceReadDto {
   coverage: CoverageDto;
   strategy: ReadStrategyDto;
   frames_opened: number | null;
+  rows_visited: number | null;
   rows_scored: number | null;
   rows_dropped_dead: number | null;
   hits: number;
   latency_micros: number;
+  planned: RecallTraceVectorPlanDto | null;
 }
 
 export interface RecallTraceSpaceTipDto {
@@ -1990,6 +1996,15 @@ export interface RecallTraceStatementSourceDto {
   statement_id: string;
   fused_rank: number;
   fused_score: number;
+}
+
+export interface RecallTraceVectorPlanDto {
+  path: VectorPathDto;
+  ef: number | null;
+  rows: number | null;
+  estimate_micros: number | null;
+  share_micros: number | null;
+  index_wanted: boolean;
 }
 
 export interface RecallTraceWalk {
@@ -2688,6 +2703,8 @@ export interface UnlinkResponseDto {
 export interface UnmergeEntityResponseDto {
   restored_entity_id: string;
 }
+
+export type VectorPathDto = "exact" | "ann" | "exact_bounded";
 
 /** Answers GET /v1/whoami. */
 export interface WhoamiDto {

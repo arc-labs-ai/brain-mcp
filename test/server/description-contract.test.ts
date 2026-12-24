@@ -133,6 +133,9 @@ describe("descriptions and defaults match the wire contract", () => {
     const description = recall?.description ?? "";
     expect(description).toContain("{memory_id, text, creator?, at, similarity}");
     expect(description).toContain("evidence_complete");
+    for (const marker of ["degraded", "semantic_partial", "semantic_approximate"]) {
+      expect(description).toContain(`\`${marker}\``);
+    }
     expect(description).not.toContain("answer_kind");
     // A cell-shaped answer needs a declared (subject, predicate), which the
     // recall body cannot carry, so `shape` is always `passages` here. Naming
