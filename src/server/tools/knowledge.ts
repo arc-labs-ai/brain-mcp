@@ -2,9 +2,7 @@
  * The extracted facts: statements and the relations between entities — reading
  * them, and writing them back.
  *
- * Authoring is here because a graph an agent can only read is a graph it
- * cannot correct. A created space accepts only the create tools; it refuses
- * every supersede, delete and retract.
+ * Authored claims and relations are created and edited in the selected space.
  *
  * Registered onto a server built in `../index.ts`; see that file for why the
  * surface is shaped this way and which operations are deliberately absent.
@@ -107,49 +105,43 @@ const STATEMENT_KINDS = [
   "directive",
 ] as const;
 
-const qualifiedName = "`namespace:name`, e.g. `acme:works_at`.";
+const qualifiedName = "`namespace:name`.";
 
 /** The fields a claim is made of. Shared by create and supersede, because the
  *  supersede body is a whole replacement statement rather than a patch. */
 const statementFields = {
-  kind: z.enum(STATEMENT_KINDS),
-  subject: z.string().min(1).describe("Subject entity id (UUID)."),
+  kind: z.enum(STATEMENT_KINDS).describe("Event claims are refused in an exact space."),
+  subject: z.string().min(1).describe("Subject UUID."),
   predicate: z.string().min(1).describe(qualifiedName),
   object: statementObject,
   confidence: z.number().min(0).max(1).optional(),
   event_at_unix_nanos: unixNanos
     .optional()
-    .describe("When it HAPPENED. Only set this when `kind` is `event`."),
-  valid_from_unix_nanos: unixNanos
-    .optional()
-    .describe("When it starts holding. Omitted = now."),
-  valid_to_unix_nanos: unixNanos
-    .optional()
-    .describe("When it stops. Omitted = still valid."),
+    .describe(
+      "Omit for an authored claim. Event instants are refused in an exact space.",
+    ),
+  valid_from_unix_nanos: unixNanos.optional().describe("Valid from. Defaults to now."),
+  valid_to_unix_nanos: unixNanos.optional().describe("Valid until. Omit if ongoing."),
   session_id: z.number().int().nonnegative().optional(),
 };
 
 /** The fields a typed edge is made of. Shared by create and supersede. */
 const relationFields = {
   relation_type: z.string().min(1).describe(qualifiedName),
-  from_entity: z.string().min(1).describe("Source entity id (UUID)."),
-  to_entity: z.string().min(1).describe("Target entity id (UUID)."),
+  from_entity: z.string().min(1).describe("Source UUID."),
+  to_entity: z.string().min(1).describe("Target UUID."),
   confidence: z.number().min(0).max(1).optional(),
-  valid_from_unix_nanos: unixNanos
-    .optional()
-    .describe("When it starts holding. Omitted = now."),
-  valid_to_unix_nanos: unixNanos
-    .optional()
-    .describe("When it stops. Omitted = still valid."),
+  valid_from_unix_nanos: unixNanos.optional().describe("Valid from. Defaults to now."),
+  valid_to_unix_nanos: unixNanos.optional().describe("Valid until. Omit if ongoing."),
   session_id: z.number().int().nonnegative().optional(),
   evidence: z
     .array(z.string())
     .optional()
-    .describe("Memory ids it rests on. On a created space REQUIRED: 1-8 active ids."),
+    .describe("REQUIRED: 1-8 distinct active memory ids from the selected space."),
   properties: z
     .string()
     .optional()
-    .describe("Opaque lowercase hex bytes, not JSON. Refused on a created space."),
+    .describe("Non-empty properties are refused in an exact space."),
 };
 
 /** Why a statement or relation is retired; `user_request` when omitted. */
@@ -162,12 +154,10 @@ const retireReason = z
   ])
   .optional();
 
-const REFUSED_ON_SPACE = "Refused on a created space.";
-
 const followSupersession = z
   .boolean()
   .default(true)
-  .describe("false reads this exact version, not the current head.");
+  .describe("false reads the exact version.");
 
 export const knowledgeTools: readonly ToolDefinition[] = [
   defineTool(
@@ -179,11 +169,12 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "List statements",
-      description: "Page through the facts extracted from memories, for auditing.",
+      description:
+        "List authored and extracted claims in the selected space. Default 100. Follow cursor.",
       inputSchema: {
         limit: z.number().int().min(1).max(1000).optional(),
         cursor: cursor.optional(),
-        subject: z.string().min(1).optional().describe("Subject entity id (UUID)."),
+        subject: z.string().min(1).optional().describe("Subject UUID."),
         predicate: z.string().min(1).optional().describe(qualifiedName),
         kind: z.enum(STATEMENT_KINDS).optional(),
         min_confidence: z.number().min(0).max(1).optional(),
@@ -214,7 +205,8 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Get statement",
-      description: "One statement by id, at its current version.",
+      description:
+        "Read a claim in the selected space by id. Follows supersession by default.",
       inputSchema: {
         statement_id: z.string().min(1),
         follow_supersession: followSupersession,
@@ -242,7 +234,8 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Get relation",
-      description: "One relation by id, with its two endpoints.",
+      description:
+        "Read a relation in the selected space by id. Follows supersession by default.",
       inputSchema: {
         relation_id: z.string().min(1),
         follow_supersession: followSupersession,
@@ -270,9 +263,10 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Statement history",
-      description: "A claim's supersession chain, oldest first.",
+      description:
+        "List a claim's supersession chain in the selected space, oldest first. Default 100. Follow cursor.",
       inputSchema: {
-        statement_id: z.string().min(1).describe("Any statement in the chain."),
+        statement_id: z.string().min(1).describe("Any id in the chain."),
         limit: z.number().int().min(1).max(1000).optional(),
         cursor: cursor.optional(),
         include_tombstoned: includeTombstoned.optional(),
@@ -305,11 +299,12 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       },
       title: "Create statement",
       description:
-        "Assert a claim directly. `evidence` is required: `remember` the " +
-        "fact first and cite that memory id.",
+        "Assert a claim in the selected space. Use remember first. Cite 1-8 distinct active memories.",
       inputSchema: {
         ...statementFields,
-        evidence: claimEvidence.describe("1-8 distinct active memory ids."),
+        evidence: claimEvidence.describe(
+          "1-8 distinct active memory ids from the selected space.",
+        ),
         end_user_subject: endUserSubject.optional(),
       },
     },
@@ -330,11 +325,27 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: false,
       },
       title: "Supersede statement",
-      description: `Replace a claim with a corrected one, keeping the chain. Send every field: not a patch. ${REFUSED_ON_SPACE}`,
+      description:
+        "Replace a claim in the selected space, keeping its history. Keep its subject and predicate. Contested claims and event replacements are refused.",
       inputSchema: {
-        statement_id: z.string().min(1).describe("The claim being replaced."),
+        statement_id: z.string().min(1).describe("Claim to replace."),
         ...statementFields,
-        evidence: z.array(z.string()).optional().describe("Memory ids it rests on."),
+        subject: statementFields.subject.describe(
+          "Same subject entity id as the old claim (UUID).",
+        ),
+        predicate: statementFields.predicate.describe(
+          "Same qualified predicate as the old claim.",
+        ),
+        kind: statementFields.kind.describe("Event is refused."),
+        event_at_unix_nanos: statementFields.event_at_unix_nanos.describe(
+          "Omit for a replacement. An event instant is refused.",
+        ),
+        evidence: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "Required by the engine: 1-8 distinct active memory ids from the selected space.",
+          ),
       },
     },
     async (backend, { statement_id, ...body }) => {
@@ -354,7 +365,8 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Delete statement",
-      description: `Tombstone a claim, kept for audit; to correct one, supersede_statement. ${REFUSED_ON_SPACE}`,
+      description:
+        "Tombstone a claim in the selected space and keep the row for audit. Use supersede_statement to correct.",
       inputSchema: {
         statement_id: z.string().min(1),
         reason: retireReason,
@@ -383,7 +395,8 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Retract statement",
-      description: `Mark a claim for removal by a worker that is off by default and waits 30 days: NOT for erasing a secret. Prefer delete_statement or supersede_statement. ${REFUSED_ON_SPACE}`,
+      description:
+        "Retract a claim in the selected space. Returns zeroing timestamp. Reclamation depends on the operator enabling its worker. Requires resolve permission. Prior withdrawal for a different reason returns a conflict. Use supersede_statement to correct.",
       inputSchema: {
         statement_id: z.string().min(1),
         reason: retireReason,
@@ -413,9 +426,15 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       },
       title: "Create relation",
       description:
-        "Assert a declared typed edge between two entities. On a created " +
-        "space `evidence` must name 1-8 active memory ids. Memories: `link`.",
-      inputSchema: { ...relationFields, subject: endUserSubject.optional() },
+        "Assert a declared relation between two distinct live entities in the selected space. Evidence is required. Use link for memory edges.",
+      inputSchema: {
+        ...relationFields,
+        subject: endUserSubject
+          .optional()
+          .describe(
+            "A user subject is required. Supply one if absent from the credential.",
+          ),
+      },
     },
     async (backend, { subject, ...body }) => {
       try {
@@ -435,11 +454,16 @@ export const knowledgeTools: readonly ToolDefinition[] = [
       },
       title: "Supersede relation",
       description:
-        "Replace an edge with a corrected one, keeping the chain. Send every " +
-        "field. Refused on a created space.",
+        "Replace a relation in the selected space and keep its history. Keep its type and endpoints.",
       inputSchema: {
-        relation_id: z.string().min(1).describe("The edge being replaced."),
+        relation_id: z.string().min(1).describe("Relation to replace."),
         ...relationFields,
+        relation_type: relationFields.relation_type.describe(
+          "Same qualified type as the old relation.",
+        ),
+        evidence: relationFields.evidence.describe(
+          "Up to 8 distinct active memory ids from the selected space. Omission supplies no evidence.",
+        ),
       },
     },
     async (backend, { relation_id, ...body }) => {
@@ -459,7 +483,8 @@ export const knowledgeTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Delete relation",
-      description: "Tombstone a typed edge between entities. Refused on a created space.",
+      description:
+        "Tombstone a relation in the selected space so current traversals stop following it.",
       inputSchema: {
         relation_id: z.string().min(1),
         reason: retireReason,

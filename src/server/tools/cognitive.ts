@@ -20,9 +20,7 @@ export const cognitiveTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Plan",
-      description:
-        "Find a route from a start state to a goal over stored facts. " +
-        "Reads namespace data, not space memories.",
+      description: "Find a path to a goal from facts in one existing space.",
       inputSchema: {
         start: z.string().min(1),
         goal: z.string().min(1),
@@ -33,11 +31,26 @@ export const cognitiveTools: readonly ToolDefinition[] = [
           // Brain's planner refuses more than its `max_traversal_depth`,
           // which defaults to 10.
           .max(10)
-          .optional(),
-        max_branches: z.number().int().min(1).optional(),
-        max_wall_time_ms: z.number().int().min(1).optional(),
+          .optional()
+          .describe(
+            "Path depth, 1 to 10. Defaults to 8. The engine can impose a lower cap.",
+          ),
+        max_branches: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "Branch budget. Defaults to 32. Values above the engine cap are refused.",
+          ),
+        max_wall_time_ms: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Search time (ms). Defaults to 5,000."),
         strategy: z.enum(["auto", "astar", "mcts", "attractor"]).optional(),
-        include_trace: z.boolean().optional().describe("Add the search trace."),
+        include_trace: z.boolean().optional().describe("Include search trace."),
       },
     },
     async (
@@ -69,15 +82,38 @@ export const cognitiveTools: readonly ToolDefinition[] = [
       },
       title: "Reason",
       description:
-        "Infer what follows from an observation, given what is stored. " +
-        "Reads namespace data, not space memories.",
+        "Infer consequences of an observation from evidence in one existing space.",
       inputSchema: {
         observation: z.string().min(1),
-        depth: z.number().int().min(1).optional().describe("Inference hops."),
-        confidence_threshold: z.number().min(0).max(1).optional(),
-        max_inferences: z.number().int().min(1).optional(),
-        budget_wall_time_ms: z.number().int().min(1).optional(),
-        include_trace: z.boolean().optional().describe("Add the evidence walk."),
+        depth: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "Inference hops. Defaults to 3. Values above the engine traversal cap are refused.",
+          ),
+        confidence_threshold: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Minimum confidence. Defaults to 0.5."),
+        max_inferences: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "Result budget. Defaults to 10. Values above the engine result cap are refused.",
+          ),
+        budget_wall_time_ms: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Inference time (ms). Defaults to 5,000."),
+        include_trace: z.boolean().optional().describe("Include evidence walk."),
       },
     },
     async (

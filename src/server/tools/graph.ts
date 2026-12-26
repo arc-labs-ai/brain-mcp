@@ -27,7 +27,8 @@ const memoryEdgeKind = z.preprocess(
   z.enum(memoryEdgeKinds),
 );
 
-const memoryEdgeKindDescription = "Bare kind, not `brain:caused`; read source → target.";
+const memoryEdgeKindDescription =
+  "Bare kind. similar_to and contradicts are symmetric. Others go source to target.";
 
 export const graphTools: readonly ToolDefinition[] = [
   defineTool(
@@ -39,17 +40,18 @@ export const graphTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Link memories",
-      description: "Connect two memories with a typed edge; `unlink` removes it.",
+      description:
+        "Create or replace a typed edge for two distinct live memories in the selected space.",
       inputSchema: {
-        source: z.string().min(1).describe("Source memory id."),
-        target: z.string().min(1).describe("Target memory id."),
+        source: z.string().min(1).describe("Source id."),
+        target: z.string().min(1).describe("Target id."),
         kind: memoryEdgeKind.describe(memoryEdgeKindDescription),
         weight: z
           .number()
           .min(-1)
           .max(1)
           .optional()
-          .describe("Default 1. 0..1, except `contradicts` takes -1..1."),
+          .describe("Default 1. 0..1 (`contradicts`: -1..1)."),
       },
     },
     async (backend, { source, target, kind, weight }) => {
@@ -69,10 +71,11 @@ export const graphTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Unlink memories",
-      description: "Remove a typed edge between two memories.",
+      description:
+        "Remove a typed edge between distinct memories in the selected space. Missing edge: removed: false.",
       inputSchema: {
-        source: z.string().min(1).describe("Source memory id."),
-        target: z.string().min(1).describe("Target memory id."),
+        source: z.string().min(1).describe("Source id."),
+        target: z.string().min(1).describe("Target id."),
         kind: memoryEdgeKind.describe(memoryEdgeKindDescription),
       },
     },
@@ -93,7 +96,8 @@ export const graphTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Read the graph",
-      description: "A page of the entity graph: entities and their relations.",
+      description:
+        "Export one graph page from the selected space. Follow next_cursor until absent, even after a short or empty page.",
       inputSchema: {
         limit: z
           .number()
@@ -101,7 +105,7 @@ export const graphTools: readonly ToolDefinition[] = [
           .min(1)
           .max(500)
           .optional()
-          .describe("Scan budget (default 200), not a row count; follow `next_cursor`."),
+          .describe("Scan budget (default 200), not a row count."),
         cursor: cursor.optional(),
         include_statements: z
           .boolean()
@@ -110,15 +114,17 @@ export const graphTools: readonly ToolDefinition[] = [
         include_memories: z
           .boolean()
           .optional()
-          .describe("Add source memories and their `mentions` edges."),
+          .describe("Add source memories and `mentions` edges."),
         include_memory_edges: z
           .boolean()
           .optional()
-          .describe("Add memory-to-memory edges; needs include_memories."),
+          .describe(
+            "Add memory-to-memory edges. Refused unless include_memories is true.",
+          ),
         include_tombstoned: includeTombstoned.optional(),
         as_of_unix_nanos: unixNanos
           .optional()
-          .describe("Only relations and statements valid at this instant."),
+          .describe("Relations and statements valid then."),
       },
     },
     async (backend, options) => {

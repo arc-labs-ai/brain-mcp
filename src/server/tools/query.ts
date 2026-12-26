@@ -23,25 +23,37 @@ import { type ToolDefinition, defineTool } from "../surface.js";
  * would make the plan you explained a different plan from the one you traced.
  */
 const queryFields = {
-  entity_anchor: z.string().min(1).optional().describe("Entity id to start from."),
+  entity_anchor: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Entity UUID. In explain_query, its presence enables graph planning."),
   kinds: z
     .array(z.enum(["fact", "preference", "event", "attribute", "relation", "directive"]))
     .optional(),
   predicates: z.array(z.string().min(1)).optional(),
-  sessions: z.array(z.number().int().nonnegative()).optional(),
+  sessions: z
+    .array(z.number().int().nonnegative())
+    .optional()
+    .describe("At most 1,024 session IDs."),
   time_range: z
     .object({
       from_unix_ms: z.number().int().nonnegative().optional(),
       to_unix_ms: z.number().int().nonnegative().optional(),
     })
     .optional()
-    .describe("Event-time window in unix MILLISECONDS."),
-  as_of_record_time_unix_nanos: unixNanos.optional().describe("Read as of this instant."),
+    .describe("Event window (Unix ms)."),
+  as_of_record_time_unix_nanos: unixNanos
+    .optional()
+    .describe("Record time (Unix ns). Refused by explain_query."),
   confidence_min: z.number().min(0).max(1).optional(),
   include_tombstoned: includeTombstoned.optional(),
   include_superseded: z.boolean().optional(),
-  limit: z.number().int().min(1).optional(),
-  retrievers: z.array(z.enum(["auto", "semantic", "lexical", "graph"])).optional(),
+  limit: z.number().int().min(1).optional().describe("Defaults to 50."),
+  retrievers: z
+    .array(z.enum(["auto", "semantic", "lexical", "graph"]))
+    .optional()
+    .describe("explain_query requires automatic selection (omit or pass [auto])."),
   fusion: z
     .object({
       k: z.number().int().min(1),
@@ -50,7 +62,9 @@ const queryFields = {
       graph_weight: z.number(),
     })
     .optional()
-    .describe("All-or-nothing: a partial object is refused."),
+    .describe(
+      "All-or-nothing: a partial object is refused. explain_query refuses every fusion override.",
+    ),
 };
 
 export const queryTools: readonly ToolDefinition[] = [
@@ -64,9 +78,11 @@ export const queryTools: readonly ToolDefinition[] = [
       },
       title: "Explain query",
       description:
-        "The plan and estimated cost of a query, without running it; trace_query runs it.",
+        "Estimate the cost of passage retrieval in one existing space. " +
+        "Plans with automatic retriever selection. Omit kinds, predicates, time_range, " +
+        "as_of_record_time_unix_nanos, confidence_min and fusion. Keep include_tombstoned and include_superseded off.",
       inputSchema: {
-        text: z.string().min(1).describe("The query text."),
+        text: z.string().min(1),
         ...queryFields,
       },
     },
@@ -88,10 +104,10 @@ export const queryTools: readonly ToolDefinition[] = [
       },
       title: "Trace query",
       description:
-        "RUN a query and report what each stage cost (explain_query only plans). Reads namespace data, " +
-        "not space memories.",
+        "Get measured query stage costs. Brain requires a space and refuses query tracing on an exact space. " +
+        "Plan with `explain_query` or use `recall` with `include_trace`.",
       inputSchema: {
-        text: z.string().min(1).describe("The query text."),
+        text: z.string().min(1),
         ...queryFields,
       },
     },

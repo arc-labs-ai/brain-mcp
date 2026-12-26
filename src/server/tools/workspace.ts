@@ -1,19 +1,4 @@
-/**
- * Sessions and spaces — the containers the memories sit in.
- *
- * None of `POST`/`GET`/`DELETE /v1/spaces` takes a path parameter, because
- * all three act on the CALLER'S OWN space, which Brain resolves from the
- * credential. A delete is therefore not "remove a space" but "erase this
- * workspace", and the request carries no id that could fail to match.
- *
- * `delete_space` supplies that missing id itself: the caller has to name the
- * space it believes it is erasing, and the name is checked against the one
- * the credential actually resolves to before anything is deleted. A caller
- * that is in a different workspace than it thinks gets a refusal instead of
- * an erasure.
- *
- * Registered onto a server built in `../index.ts`.
- */
+/** Sessions, space lifecycle and the change feed for the addressed workspace. */
 
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
@@ -31,14 +16,15 @@ export const workspaceTools: readonly ToolDefinition[] = [
         idempotentHint: false,
       },
       title: "Create session",
-      description: "Provision a session to file writes under; idempotent on the id.",
+      description:
+        "Group memory writes in a new session in this space. Existing session: `created: false`.",
       inputSchema: {
         session_id: z
           .number()
           .int()
           .nonnegative()
-          .describe("Yours to choose, e.g. the conversation id."),
-        title: z.string().optional(),
+          .describe("Nonzero integer session ID."),
+        title: z.string().optional().describe("Title, max 256 UTF-8 bytes."),
       },
     },
     async (backend, { session_id, title }) => {
@@ -59,7 +45,7 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "List sessions",
       description:
-        "Read one session by id or page through this space's sessions, most recently active first.",
+        "Read by ID or page through sessions in this space, most recently active first.",
       inputSchema: {
         ...listPage,
         session_id: z
@@ -67,7 +53,7 @@ export const workspaceTools: readonly ToolDefinition[] = [
           .int()
           .nonnegative()
           .optional()
-          .describe("Read this session. Omit limit and cursor."),
+          .describe("Omit limit and cursor when reading by ID."),
       },
     },
     async (backend, { limit, cursor, session_id }) => {
@@ -94,10 +80,14 @@ export const workspaceTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Delete session",
-      description: "Retire a session; `hard` erases it. Refused on a created space.",
+      description:
+        "Delete a session and forget its memories in this space. A hard delete is refused under legal hold.",
       inputSchema: {
-        session_id: z.number().int().nonnegative(),
-        hard: z.boolean().optional().describe("Erase rather than tombstone."),
+        session_id: z.number().int().nonnegative().describe("Nonzero session ID."),
+        hard: z
+          .boolean()
+          .optional()
+          .describe("True permanently erases memories. Default: soft deletion."),
       },
     },
     async (backend, { session_id, hard }) => {
@@ -118,9 +108,9 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "List spaces",
       description:
-        "The spaces this key can see, by id. Reads namespace data, not space " +
+        "List visible spaces by ID. Reads namespace data, not space " +
         "memories; `whoami` names yours. `meta.cross_shard_complete: false` " +
-        "means the listing is partial.",
+        "marks a partial list.",
       inputSchema: { ...listPage, ids: spaceIds.optional() },
     },
     async (backend, { limit, cursor, ids }) => {
@@ -142,14 +132,16 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Space state",
       description:
-        "`state` (default) shows counts and stored bytes for this space. " +
-        "A figure reads `unknown` while it rebuilds. `status` shows the " +
+        "`state` (default): counts and stored bytes, " +
+        "`unknown` while rebuilding. `status`: " +
         "settlement frontier and write failures.",
       inputSchema: {
         space: z
           .string()
           .min(1)
-          .describe("The addressed space: `space_id` from `whoami`."),
+          .describe(
+            "Addressed `space_id` or slug from `whoami`. Other spaces return 404.",
+          ),
         view: z.enum(["state", "status"]).default("state"),
       },
     },
@@ -176,13 +168,10 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Provision this space",
       description:
-        "Ensure this connection's space exists; rarely needed, as first use " +
-        "creates it.",
+        "Explicitly create the space addressed by this connection before memory use. " +
+        "Existing space: `created: false`.",
       inputSchema: {
-        metadata: z
-          .string()
-          .optional()
-          .describe("Opaque labels; write-only, no read returns them."),
+        metadata: z.string().optional().describe("Opaque write-only labels."),
       },
     },
     async (backend, { metadata }) => {
@@ -203,14 +192,14 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Erase this workspace",
       description:
-        "Erase this connection's whole space, irreversibly. Refused on a " +
-        "created space.",
+        "Irreversibly erase the exact space addressed by this connection and all its data. " +
+        "Requires forget permission. Legal hold blocks deletion.",
       inputSchema: {
         confirm_space_id: z
           .string()
           .min(1)
           .describe(
-            "The `space_id` `whoami` reports, as confirmation; a mismatch deletes nothing.",
+            "Exact `space_id` from `whoami`. A missing or mismatched ID refuses deletion.",
           ),
       },
     },
@@ -250,16 +239,19 @@ export const workspaceTools: readonly ToolDefinition[] = [
       },
       title: "Drain change events",
       description:
-        "Drain a bounded slice of this space's change feed, including lifecycle " +
-        "transitions and lagged ranges. Pass `final_cursor` back unchanged as " +
-        "`from_cursor` to resume.",
+        "Drain a bounded batch of space changes, including lifecycle " +
+        "transitions and lagged ranges. Resume with unchanged `final_cursor` as " +
+        "`from_cursor`.",
       inputSchema: {
         from_cursor: z
           .string()
           .min(1)
           .optional()
-          .describe("Opaque cursor from a previous drain. Resume after that position."),
-        include_history: z.boolean().optional().describe("Replay the log first."),
+          .describe("Opaque cursor. Resume after that position."),
+        include_history: z
+          .boolean()
+          .optional()
+          .describe("Replay retained history before live events."),
         max_events: z.number().int().min(1).max(500).optional().describe("Default 50."),
         wait_ms: z
           .number()
@@ -267,9 +259,15 @@ export const workspaceTools: readonly ToolDefinition[] = [
           .min(100)
           .max(30_000)
           .optional()
-          .describe("Default 5000; a quiet feed uses all of it."),
-        sessions: z.array(z.number().int().nonnegative()).optional(),
-        memories: z.array(z.string().min(1)).optional(),
+          .describe("Default 5000. Quiet feeds wait in full."),
+        sessions: z
+          .array(z.number().int().nonnegative())
+          .optional()
+          .describe("Session ID filter."),
+        memories: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Decimal memory ID filter."),
       },
     },
     async (

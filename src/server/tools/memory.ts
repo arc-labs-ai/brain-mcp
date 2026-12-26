@@ -120,17 +120,29 @@ const inspectCursors = z.strictObject({
   admit_diagnostics: inspectCursor,
 } satisfies Record<InspectCollection, typeof inspectCursor>);
 
-const inspectLimit = z.number().int().min(1).max(0xffff_ffff).optional();
+const inspectLimit = z
+  .number()
+  .int()
+  .min(1)
+  .max(0xffff_ffff)
+  .optional()
+  .describe("Trace page size. History, related and similar take 1 to 100.");
 const inspectHistory = { limit: inspectLimit, cursor: cursor.optional() };
 const inspectViews = {
   anatomy: {
-    section_limit: z.number().int().min(1).max(200).optional(),
-    as_of: unixNanos.optional().describe("Read anatomy as of this instant."),
-    trace: z.boolean().optional().describe("Include source context and stage receipts."),
+    section_limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Section size, 1 to 200. Defaults to 50."),
+    as_of: unixNanos.optional().describe("Anatomy at this instant."),
+    trace: z.boolean().optional().describe("Include source context and receipts."),
     limit: inspectLimit,
     cursors: inspectCursors
       .optional()
-      .describe("Per-collection continuations. Requires trace."),
+      .describe("Per-collection cursors (requires trace)."),
   },
   record: {},
   history: inspectHistory,
@@ -146,7 +158,7 @@ const inspectViews = {
         "same_exchange",
       ] satisfies MemoryRelatedGroup["group"][])
       .optional()
-      .describe("Related group to read. Required with a cursor."),
+      .describe("Group required with cursor."),
   },
   similar: {
     limit: inspectLimit,
@@ -155,11 +167,7 @@ const inspectViews = {
   },
 };
 
-const speakerFilter = z
-  .string()
-  .min(1)
-  .optional()
-  .describe("Only memories by this speaker.");
+const speakerFilter = z.string().min(1).optional().describe("Filter by speaker.");
 
 /** How many memories a recall returns when the caller does not say. */
 const DEFAULT_RECALL_RESULTS = 10;
@@ -239,16 +247,10 @@ export const memoryTools: readonly ToolDefinition[] = [
        * only once an agent decides to load it.
        */
       description:
-        "Store what a FUTURE session would need. Call it WITHOUT BEING ASKED " +
-        "when one goes past: a decision and why, a hard-won constraint, a " +
-        "convention, who owns what. One self-contained sentence; do not " +
-        "announce it. NEVER store secrets, file contents, what the repo " +
-        "says, or a restatement. If a stored memory already says it, nothing " +
-        "is stored and `existing` names it. To correct, pass the wrong " +
-        "memory's id first in `replaces` to supersede it and keep its history. " +
-        "Additional ids, such as `collapsed` ids, are forgotten. If a stored " +
-        "memory already says the correction, all listed ids are forgotten and nothing " +
-        "new is stored. Provide subject unless the caller has a configured subject.",
+        "Save durable decisions, reasons, constraints, conventions or ownership in one existing space. " +
+        "Silently save one standalone sentence. Exclude secrets, file contents, repo facts and repeats. " +
+        "A near-duplicate check hit returns `existing` without writing. Put the wrong id first in `replaces` to supersede it and retain history. " +
+        "Other ids are soft-forgotten. An existing correction soft-forgets all listed ids. See `replace_failed`.",
       inputSchema: {
         content: z
           .string()
@@ -256,29 +258,24 @@ export const memoryTools: readonly ToolDefinition[] = [
           // The MCP transport caps a request body at 1 MB; over that the
           // client sees a transport crash rather than a tool error.
           .max(262_144, "content must be at most 262144 characters (~256 KB)")
-          .describe("The text to remember, up to ~256 KB."),
-        creator: z.string().optional().describe("The author of the memory, if known."),
+          .describe("Up to 262,144 UTF-16 code units."),
+        creator: z.string().optional().describe("Memory author."),
         replaces: z
           .array(z.string().min(1))
           .min(1)
           .max(MAX_REPLACES)
           .optional()
-          .describe("Supersede the first id and forget the rest."),
+          .describe("1 to 20 memory ids to correct."),
         force: z
           .boolean()
           .optional()
-          .describe("Store even when a stored memory says nearly the same."),
-        session: z
-          .number()
-          .int()
-          .nonnegative()
-          .optional()
-          .describe("Session to file it under."),
+          .describe(
+            "Skip near-duplicate check. A supplied creator or content over 2,000 UTF-16 code units also skips it.",
+          ),
+        session: z.number().int().nonnegative().optional().describe("Storage session."),
         created_at: unixNanos
           .optional()
-          .describe(
-            "When it was said or written, if not now. ISO-8601 or unix nanoseconds.",
-          ),
+          .describe("Said-at time (ISO-8601 or Unix ns, default now)."),
         client_request_id: z
           .string()
           .min(1)
@@ -286,14 +283,10 @@ export const memoryTools: readonly ToolDefinition[] = [
             message: "client_request_id must be 1 to 128 UTF-8 bytes",
           })
           .optional()
-          .describe(
-            "Your correlation id, recorded in the memory's provenance. 1 to 128 UTF-8 bytes.",
-          ),
+          .describe("Provenance ID (1–128 UTF-8 bytes)."),
         subject: endUserSubject
           .optional()
-          .describe(
-            "End user for this write. Required unless the caller has a configured subject.",
-          ),
+          .describe("End user, required without a configured subject."),
       },
     },
     async (
@@ -363,31 +356,30 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Recall",
       description:
-        "Answer a question with ranked `memories` of {memory_id, text, creator?, at, similarity}. " +
-        "A fact and its correction can both appear. Prefer the user's word and ask when unclear. " +
-        "Same-claim hits fold into the newest and `collapsed` lists the rest. " +
-        "`claims` lists up to four per hit. `sets` lists members and occurrence counts. " +
-        'Truncated sets give `"budget"` with an exact `total` or `"deadline"` with a `total_at_least` lower bound. ' +
-        "For `evidence_complete: false`, raise `max_results`. " +
+        "Find ranked `memories` in one existing space ({memory_id, text, creator?, at, similarity}). " +
+        "Facts may coexist with corrections. Prefer the user's word and clarify ambiguity. " +
+        "Brief recall of up to 20 results keeps the newest same-claim hit and lists older IDs in `collapsed`. " +
+        "`claims`: up to four per hit. `sets`: members and counts. Truncation reports " +
+        '"budget" with exact `total` or "deadline" with lower bound `total_at_least`. ' +
+        "Raise `max_results` if results were cut short. `evidence_complete: false` flags gaps. " +
         "`degraded` means a memory may be missing (`semantic_partial` timed out, " +
         "`slots_partial` bound only some named subjects, " +
-        "`semantic_approximate` used an approximate index). To browse, use `list_memories`.",
+        "`semantic_approximate` used an approximate index). Browse with `list_memories`.",
       inputSchema: {
-        query: z.string().min(1).describe("What you want to know."),
-        max_results: z.number().int().min(1).max(1000).optional(),
-        subject: z
-          .string()
+        query: z.string().min(1).describe("Question to answer."),
+        max_results: z
+          .number()
+          .int()
           .min(1)
+          .max(1000)
           .optional()
-          .describe('A NAME the question is about ("Priya Nair"); does not filter.'),
+          .describe("Return up to 1,000 results (brief defaults to 10)."),
+        subject: z.string().min(1).optional().describe("Subject name (no filtering)."),
         include_graph: z
           .boolean()
           .optional()
-          .describe("Add each hit's entities, statements and relations."),
-        include_trace: z
-          .boolean()
-          .optional()
-          .describe("Add the retrieval trace (~100 KB), to diagnose one bad answer."),
+          .describe("Graph data (detail: full for backend fields)."),
+        include_trace: z.boolean().optional().describe("Retrieval trace (~100 KB)."),
         speaker: speakerFilter,
         time_window: z
           .strictObject({
@@ -395,10 +387,12 @@ export const memoryTools: readonly ToolDefinition[] = [
             until_unix_nanos: unixNanos.optional().describe("Exclusive said-at bound."),
             reference_unix_nanos: unixNanos
               .optional()
-              .describe("Instant for relative dates in the question."),
+              .describe("Anchor dates in the question that omit the year."),
           })
           .optional()
-          .describe("Rank by time. Give a range or a reference instant."),
+          .describe(
+            "Boost said-at matches using one or both ordered bounds or a reference instant alone.",
+          ),
         detail,
       },
     },
@@ -444,12 +438,13 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Forget",
       description:
-        "Delete ONE memory by id: wrong, private or noise. When a stored " +
-        "memory already states the right fact, this alone is the correction; " +
-        "otherwise `remember` the right one with `replaces`.",
+        "Soft-delete by default in the selected space. If the correction still needs storing, use `remember` with `replaces`.",
       inputSchema: {
         memory_id: z.string().min(1),
-        hard: z.boolean().optional().describe("Also zero the content now."),
+        hard: z
+          .boolean()
+          .optional()
+          .describe("Also zero the content. Hard forget is irreversible."),
       },
     },
     async (backend, { memory_id, hard }) => {
@@ -470,21 +465,32 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "List memories",
       description:
-        "Page through stored memories, newest first, for BROWSING or an " +
-        "audit. To answer a question use `recall`.",
+        "Browse one existing space in creation order (newest first by default). " +
+        "Page via `next_cursor` (`meta.next_cursor` in full detail). Ask with `recall`.",
       inputSchema: {
         // Brain's MEMORY_LIST caps the page at 100.
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("1 to 100 per page. Defaults to 50."),
         cursor: cursor.optional(),
-        dir: z.enum(["desc", "asc"]).optional(),
+        dir: z
+          .enum(["desc", "asc"])
+          .optional()
+          .describe("desc is newest first, asc is oldest first."),
         state: z
           .enum(["current", "superseded", "forgotten"])
           .optional()
-          .describe("Which memories: `current` (default), `superseded` or `forgotten`."),
+          .describe("Defaults to `current`."),
         q: z.string().optional().describe("Filter by text."),
         speaker: speakerFilter,
-        ingested_from: unixNanos.optional().describe("Earliest ingestion time."),
-        ingested_to: unixNanos.optional().describe("Latest ingestion time."),
+        ingested_from: unixNanos
+          .optional()
+          .describe("Ingestion start, at or before ingested_to."),
+        ingested_to: unixNanos.optional().describe("Ingestion end."),
         detail,
       },
     },
@@ -507,11 +513,10 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Inspect memory",
       description:
-        "Read ONE memory. `anatomy` (default) shows extracted facts, provenance, " +
-        "scoring and edges. Set `trace: true` for source context and paged " +
-        "assertions and stage receipts. `record` shows the canonical record and " +
-        "lifecycle. `history` pages changes. `related` groups memories by how " +
-        "they connect. `similar` ranks memories by similarity.",
+        "Inspect a memory in the selected space. Default `anatomy`: facts, provenance, scores and edges. " +
+        "Trace adds source context, paged assertions and stage receipts. `record`: canonical data and lifecycle. " +
+        "`history`: paged changes. `related`: grouped connections. `similar`: ranked matches. " +
+        "Each view takes only its own options. Anatomy paging requires `trace: true`.",
       strictInput: true,
       inputSchema: {
         memory_id: z.string().min(1),
@@ -598,8 +603,8 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Memory lifecycle",
       description:
-        "`restore` undoes a soft `forget` within the restore window. " +
-        "`reextract` reruns extraction for one memory.",
+        "In the selected space, `restore` undoes soft forget within the restore window. " +
+        "`reextract` requests fresh extraction. Hard-forgotten memories cannot be restored.",
       inputSchema: {
         memory_id: z.string().min(1),
         action: z.enum(["restore", "reextract"]),
@@ -627,8 +632,8 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "List speakers",
       description:
-        "Who is mentioned or remembered in this space: one page of the " +
-        "speakers' names, `{data: [{name}], meta}`. To ask about one, `recall`.",
+        "List speakers of current memories in one existing space (stable order). " +
+        "Page via `meta.next_cursor`. Filter by `speaker` in `recall` or `list_memories`.",
       inputSchema: {
         // Brain's speakers page caps at 100.
         limit: z.number().int().min(1).max(100).optional(),
@@ -653,10 +658,9 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Memory feedback",
       description:
-        "After a `recall`, report which memories you `used`, which you did " +
-        "not (`not_used`) and which were `wrong`: `wrong` is only for a memory " +
-        "whose content is false. A ranking signal, not a correction; to " +
-        "correct, `remember` with `replaces`.",
+        "Rate 1 to 64 distinct `recall` IDs in the selected space: " +
+        "`used`, `not_used` or `wrong` (false content only). Ratings guide ranking. Correct via `remember` and `replaces`. " +
+        "Missing namespace ids are `unknown` and unrecorded. Foreign namespace ids are refused.",
       inputSchema: {
         items: z
           .array(
@@ -693,19 +697,26 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Materialize directives",
       description:
-        "Stored directives as a system-prompt block. Reads namespace data, " +
-        "not space memories.",
+        "Format the selected space's current textual preferences for a system prompt. Omit `sessions`.",
       inputSchema: {
-        sessions: z.array(z.number().int().nonnegative()).optional(),
+        sessions: z
+          .array(z.number().int().nonnegative())
+          .optional()
+          .describe("Brain refuses nonempty session filters."),
         top_k: z
           .number()
           .int()
           .min(1)
           .max(100)
           .optional()
-          .describe("Directives to consider, 1 to 100."),
+          .describe("1 to 100 directives. Defaults to 20."),
         min_confidence: z.number().min(0).max(1).optional(),
-        categories: z.array(z.string()).optional(),
+        categories: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "Local or qualified predicates, up to 32 entries of 1 to 64 UTF-8 bytes each.",
+          ),
       },
     },
     async (backend, { sessions, top_k, min_confidence, categories }) => {
@@ -734,15 +745,15 @@ export const memoryTools: readonly ToolDefinition[] = [
       },
       title: "Store a pre-computed embedding",
       description:
-        "Store a memory with a program-computed embedding; agents use " +
-        "`remember`. Refused on a created space.",
+        "Store a precomputed embedding. Agents use `remember`. " +
+        "Refused on a created space. Calls without a space fail with space required.",
       inputSchema: {
-        text: z.string().min(1).describe("The text the vector was computed from."),
+        text: z.string().min(1).describe("Embedded text."),
         vector: z
           .array(z.number())
           .min(1)
           .describe(
-            "Length = `vector_dim` from `capabilities`; L2 norm in " +
+            "Length from `capabilities` (`vector_dim`), L2 norm " +
               "[0.999000, 1.001000].",
           ),
         model_fingerprint: z
@@ -751,17 +762,14 @@ export const memoryTools: readonly ToolDefinition[] = [
             /^[0-9a-f]{32}$/,
             "model_fingerprint must be 32 lowercase hex characters (16 bytes)",
           )
-          .describe("The index's embedding model id; ask the operator."),
+          .describe("Index model ID (ask the operator)."),
         session: z.number().int().nonnegative().optional(),
         kind: z
           .enum(["episodic", "semantic"])
           .optional()
-          .describe("`episodic` (default) or `semantic`."),
+          .describe("Default: `episodic`."),
         salience_hint: z.number().min(0).max(1).optional(),
-        deduplicate: z
-          .boolean()
-          .optional()
-          .describe("Skip an identical existing memory."),
+        deduplicate: z.boolean().optional().describe("Skip identical memories."),
       },
     },
     async (

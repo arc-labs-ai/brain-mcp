@@ -59,14 +59,11 @@ const credentialFields = {
   model: z
     .string()
     .min(1)
-    .describe("Extraction model, run on every write: pick a cheap one (`gpt-4o-mini`)."),
+    .describe("Model for LLM derivation. See llm_credential_status with defaults: true."),
   api_key_env: z
     .string()
     .min(1)
-    .describe(
-      "The NAME of the env var holding the key (`OPENAI_API_KEY`), never " +
-        "the key: an argument is written into the conversation.",
-    ),
+    .describe("Pass the key's env var name only. Arguments appear in the conversation."),
 };
 
 export const identityTools: readonly ToolDefinition[] = [
@@ -80,8 +77,7 @@ export const identityTools: readonly ToolDefinition[] = [
       },
       title: "Who am I",
       description:
-        "The namespace and space this connection runs as. Call it first " +
-        "when reads look like the wrong workspace.",
+        "Check the effective namespace, space, and permissions of this connection.",
       inputSchema: {},
     },
     async (backend) => {
@@ -101,7 +97,8 @@ export const identityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Capabilities",
-      description: "This deployment's limits and enabled extractor tiers.",
+      description:
+        "Connected shard's extractor tiers, reranking, schema namespaces, and vector dimension.",
       inputSchema: {},
     },
     async (backend) => {
@@ -122,10 +119,13 @@ export const identityTools: readonly ToolDefinition[] = [
       },
       title: "LLM provider key status",
       description:
-        "Whether this workspace has an LLM provider key, for which provider " +
-        "and model. Never returns the key. Set `defaults: true` for the deployment's " +
-        "default model per provider, available before a key is registered.",
-      inputSchema: { defaults: z.boolean().optional() },
+        "Show the namespace credential's provider and model. Missing credential: not found.",
+      inputSchema: {
+        defaults: z
+          .boolean()
+          .optional()
+          .describe("Show deployment defaults per provider, even before registration."),
+      },
     },
     async (backend, { defaults }) => {
       try {
@@ -148,7 +148,8 @@ export const identityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Verify LLM credential",
-      description: "Re-check the registered provider key with the provider.",
+      description:
+        "Re-check the namespace credential with its provider. If absent: llm_credential.missing.",
       inputSchema: {},
     },
     async (backend) => {
@@ -177,8 +178,7 @@ export const localKeyTools: readonly ToolDefinition[] = [
       },
       title: "Register provider key",
       description:
-        "Install this workspace's LLM provider key; without one every write " +
-        "is refused. Replaces any existing key; verified before it is stored.",
+        "Verify and install a namespace credential for LLM derivation. Success replaces the existing credential.",
       inputSchema: credentialFields,
     },
     async (backend, { provider, model, api_key_env }) => {
@@ -201,8 +201,7 @@ export const localKeyTools: readonly ToolDefinition[] = [
       },
       title: "Revoke the provider key",
       description:
-        "Remove the provider key: EVERY WRITE IS THEN REFUSED until one is " +
-        "registered again. For a leaked key, not cleanup.",
+        "Remove the namespace credential used for LLM derivation. Returns whether a credential was deleted.",
       inputSchema: {},
     },
     async (backend) => {

@@ -29,15 +29,16 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Create entity",
       description:
-        "Declare an entity you will query across (person, service, repo). " +
-        "An existing name returns the existing entity's id, as resolve_entity would.",
+        "Create a declared entity in the selected space. A held canonical name returns the existing entity's id and records the supplied spellings. For read-only lookup use resolve_entity.",
       inputSchema: {
         entity_type_id: z.number().int().min(1).describe("From list_entity_types."),
         canonical_name: z.string().min(1),
         aliases: z
           .array(z.string().min(1))
           .optional()
-          .describe("Other names people use for it."),
+          .describe(
+            "Up to 8 nonblank aliases, ≤256 bytes each. Deduplicated after normalization.",
+          ),
         subject: endUserSubject.optional(),
       },
     },
@@ -61,7 +62,7 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "List entity types",
       description:
-        "Entity types by name, with the numeric `entity_type_id` other tools take.",
+        "List entity types in the selected space by qualified name, with numeric ids. Default 50, max 200. Use `meta.next_cursor`.",
       inputSchema: listPage,
     },
     async (backend, { limit, cursor }) => {
@@ -81,18 +82,20 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "List entities",
-      description: "Page through the entities of one type, by name.",
+      description:
+        "List one type in the selected space in id order. Default 100. Follow cursor.",
       inputSchema: {
         entity_type_id: z.number().int().min(1),
         limit: z.number().int().min(1).max(1000).optional(),
         cursor: cursor.optional(),
-        prefix: z.string().min(1).optional().describe("Canonical-name prefix."),
+        prefix: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Normalized canonical-name prefix. For aliases use resolve_entity."),
         mention_count_min: z.number().int().nonnegative().optional(),
         include_tombstoned: includeTombstoned.optional(),
-        include_merged: z
-          .boolean()
-          .optional()
-          .describe("Add entities merged into another."),
+        include_merged: z.boolean().optional().describe("Include merged entities."),
         detail,
       },
     },
@@ -134,28 +137,29 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Resolve entity",
       description:
-        "Find an entity by exact name or alias (case-insensitive). " +
-        "`resolved`; `ambiguous`: see `candidate_ids` and narrow with " +
-        "type_hint, do not treat it as a miss; `not_found`; `created`.",
+        "Resolve in the selected space. Exact canonical names take precedence over aliases. `resolved`, `not_found`, or `ambiguous`: narrow `candidate_ids` with type_hint, do not treat it as a miss. Use create_entity to write.",
       inputSchema: {
         candidate_name: z.string().min(1),
         resolution_context: z
           .string()
           .min(1)
           .optional()
-          .describe('Which one is meant: "the Priya on the billing team".'),
+          .describe(
+            "For embedding lookup after a typed miss. Uses first 100 characters.",
+          ),
         type_hint: z
           .number()
           .int()
           .positive()
           .optional()
-          .describe("Entity type to search."),
+          .describe(
+            "One type, then fuzzy candidates on miss. Omit for exact names across types.",
+          ),
         allow_create: z
           .boolean()
           .optional()
           .describe(
-            "Create on a miss; type_hint is required for that. Refused on a " +
-              "created space. Prefer create_entity.",
+            "True is refused in an exact space, even on a match. Use create_entity.",
           ),
       },
     },
@@ -182,7 +186,8 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Get entity",
-      description: "One entity by id: names, type, attributes.",
+      description:
+        "Read by id in the selected space. A merged id resolves to the surviving entity.",
       inputSchema: {
         entity_id: z.string().min(1),
         detail,
@@ -205,29 +210,26 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Traverse from entity",
-      description: 'Walk out from an entity along its relations: "what depends on this".',
+      description: "Walk relations in the selected space, at most one path per target.",
       inputSchema: {
         entity_id: z.string().min(1),
         direction: z.enum(["outgoing", "incoming", "both"]).optional(),
         relation_types: z
           .array(z.string().min(1))
           .optional()
-          .describe("`namespace:name` types to follow; omitted follows all."),
+          .describe("`namespace:name` types. Omit for all."),
         max_depth: z.number().int().min(1).max(5).optional().describe("Default 3."),
         max_nodes: z.number().int().min(1).max(1000).optional().describe("Default 100."),
-        as_of_unix_nanos: unixNanos
-          .optional()
-          .describe("Follow relations valid at this instant."),
+        as_of_unix_nanos: unixNanos.optional().describe("Follow relations valid then."),
         include_qualified: z
           .boolean()
           .optional()
-          .describe("Follow relations of any polarity or modality."),
+          .describe("Allow any polarity or modality."),
         include_superseded: z
           .boolean()
           .optional()
           .describe(
-            "Also follow superseded edges; at most one path per target, so " +
-              "use entity_relations to see both.",
+            "Follow superseded edges too, at most one path per target. Use entity_relations for both versions.",
           ),
       },
     },
@@ -248,7 +250,8 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Entity relations",
-      description: "The relations on one entity, without walking further.",
+      description:
+        "List direct relations in the selected space. Default 100. Follow cursor.",
       inputSchema: {
         entity_id: z.string().min(1),
         limit: z.number().int().min(1).max(1000).optional(),
@@ -256,11 +259,9 @@ export const entityTools: readonly ToolDefinition[] = [
         direction: z
           .enum(["from", "to"])
           .optional()
-          .describe("`from` (default): it is the source; `to`: the target."),
-        relation_type: z.string().min(1).optional().describe("A `namespace:name` type."),
-        as_of_unix_nanos: unixNanos
-          .optional()
-          .describe("Only relations valid at this instant."),
+          .describe("`from` (default) = source, `to` = target."),
+        relation_type: z.string().min(1).optional().describe("`namespace:name`."),
+        as_of_unix_nanos: unixNanos.optional().describe("Relations valid then."),
         include_superseded: z.boolean().optional(),
         include_tombstoned: includeTombstoned.optional(),
         detail,
@@ -291,19 +292,20 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Update entity",
       description:
-        "Replace an entity's name, aliases and attributes WHOLESALE; for a " +
-        "name alone, rename_entity. Refused on a created space.",
+        "Record spellings and set attributes in the selected space. This replaces existing attributes even on omission. Use rename_entity for canonical identity.",
       inputSchema: {
         entity_id: z.string().min(1),
         canonical_name: z.string().min(1),
         aliases: z
           .array(z.string())
           .optional()
-          .describe("The COMPLETE list; omitted clears it."),
+          .describe(
+            "Add up to 7 aliases. Use distinct spellings after normalization, including canonical_name. Existing aliases remain.",
+          ),
         attributes: z
           .string()
           .optional()
-          .describe("Lowercase hex blob; omitted clears it."),
+          .describe("Lowercase hex, ≤16 KiB. Omission sends an empty blob."),
       },
     },
     async (backend, { entity_id, canonical_name, aliases, attributes }) => {
@@ -326,8 +328,7 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Rename entity",
       description:
-        "Give an entity a new canonical name, keeping the old one as an " +
-        "alias (update_entity would drop it). Refused on a created space.",
+        "Set the canonical name, keeping the old one as an alias, in the selected space. Use update_entity for spellings or attributes.",
       inputSchema: {
         entity_id: z.string().min(1),
         new_canonical_name: z.string().min(1),
@@ -351,13 +352,12 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Merge entities",
       description:
-        "Fold a duplicate entity into another, on clear evidence only. " +
-        "Refused on a created space.",
+        "Fold a duplicate into a distinct surviving entity in the same space. Returns the undo grace period.",
       inputSchema: {
-        survivor_entity_id: z.string().min(1).describe("The entity that remains."),
-        merged_entity_id: z.string().min(1).describe("The entity folded into it."),
+        survivor_entity_id: z.string().min(1).describe("Retained id."),
+        merged_entity_id: z.string().min(1).describe("Absorbed id."),
         confidence: z.number().min(0).max(1).optional(),
-        reason: z.string().optional().describe("Kept in the merge audit record."),
+        reason: z.string().optional().describe("Merge audit reason."),
       },
     },
     async (backend, { survivor_entity_id, merged_entity_id, confidence, reason }) => {
@@ -383,10 +383,9 @@ export const entityTools: readonly ToolDefinition[] = [
       },
       title: "Unmerge entity",
       description:
-        "Undo merge_entities. Pass the absorbed entity's id, not the " +
-        "survivor's. Refused on a created space.",
+        "Undo a merge in the selected space within its grace period. Pass the absorbed entity's id.",
       inputSchema: {
-        entity_id: z.string().min(1).describe("The entity merged away."),
+        entity_id: z.string().min(1).describe("Absorbed id."),
       },
     },
     async (backend, { entity_id }) => {
@@ -406,10 +405,11 @@ export const entityTools: readonly ToolDefinition[] = [
         idempotentHint: true,
       },
       title: "Delete entity",
-      description: "Tombstone an entity. Refused on a created space.",
+      description:
+        "Tombstone an entity in the selected space, removing it from name resolution.",
       inputSchema: {
         entity_id: z.string().min(1),
-        reason: z.string().optional().describe("Kept on the tombstone record."),
+        reason: z.string().optional().describe("Tombstone reason."),
       },
     },
     async (backend, { entity_id, reason }) => {

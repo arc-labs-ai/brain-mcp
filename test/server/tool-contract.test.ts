@@ -92,13 +92,12 @@ describe("the tool contract", () => {
       ["forget", "remember"],
       ["delete_statement", "supersede_statement"],
       ["retract_statement", "supersede_statement"],
-      // Replacing wholesale is not renaming.
+      // Attribute replacement and canonical renaming are separate edits.
       ["update_entity", "rename_entity"],
       ["rename_entity", "update_entity"],
-      // Creating something that exists is an error.
+      // Look up an entity without recording a spelling.
       ["create_entity", "resolve_entity"],
-      // One executes, the other does not.
-      ["explain_query", "trace_query"],
+      // The unavailable trace points callers to the supported plan.
       ["trace_query", "explain_query"],
     ];
 
@@ -108,6 +107,10 @@ describe("the tool contract", () => {
         `${tool} must name ${neighbour}, or a model has no way to tell them apart`,
       ).toContain(neighbour);
     }
+    expect(describedAs.get("explain_query")).toContain("Estimate the cost");
+    expect(describedAs.get("trace_query")).toContain(
+      "refuses query tracing on an exact space",
+    );
   });
 
   /** A destructive tool should say so in words, not only in a hint. */

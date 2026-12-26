@@ -46,40 +46,39 @@ describe("descriptions and defaults match the wire contract", () => {
     }
   });
 
-  it("states which edits a created space refuses and what it accepts", async () => {
+  it("describes exact-space edits, provisioning and encoding", async () => {
     const tools = await listTools();
     const describedAs = new Map(tools.map((t) => [t.name, t.description ?? ""]));
-    for (const name of [
-      "update_entity",
-      "rename_entity",
-      "merge_entities",
-      "unmerge_entity",
-      "delete_entity",
-      "supersede_relation",
-      "delete_relation",
-      "supersede_statement",
-      "delete_statement",
-      "retract_statement",
-      "delete_space",
-      "delete_session",
-      "encode_vector",
-    ]) {
-      expect(describedAs.get(name), name).toContain("Refused on a created space");
+    const behavior = {
+      update_entity: ["selected space", "replaces existing attributes"],
+      rename_entity: ["keeping the old one", "selected space"],
+      merge_entities: ["surviving entity in the same space", "grace period"],
+      unmerge_entity: ["within its grace period", "absorbed entity's id"],
+      delete_entity: ["removing it from name resolution"],
+      supersede_relation: ["keep its history", "Keep its type and endpoints"],
+      delete_relation: ["current traversals stop following it"],
+      supersede_statement: ["keeping its history", "Keep its subject and predicate"],
+      delete_statement: ["keep the row for audit"],
+      retract_statement: ["zeroing timestamp", "Use supersede_statement to correct"],
+      delete_space: ["Irreversibly erase the exact space"],
+      delete_session: ["forget its memories", "hard delete is refused under legal hold"],
+      encode_vector: ["Refused on a created space"],
+      create_entity: ["returns the existing entity's id"],
+      create_relation: ["two distinct live entities", "Evidence is required"],
+      create_space: ["Explicitly create", "`created: false`"],
+    };
+    for (const [name, phrases] of Object.entries(behavior)) {
+      for (const phrase of phrases) expect(describedAs.get(name), name).toContain(phrase);
     }
-    for (const name of ["create_entity", "create_relation"]) {
-      expect(describedAs.get(name), name).not.toContain("Refused on a created space");
-    }
-    expect(describedAs.get("supersede_statement")).not.toContain("almost always");
-    expect(describedAs.get("create_entity")).toContain(
-      "returns the existing entity's id",
-    );
-    expect(describedAs.get("create_relation")).toContain("1-8 active memory ids");
-    expect(describedAs.get("create_space")).toContain("first use");
 
     const relationProps = (tools.find((t) => t.name === "create_relation")?.inputSchema
       .properties ?? {}) as Record<string, { description?: string }>;
-    expect(relationProps.evidence?.description).toContain("REQUIRED: 1-8");
-    expect(relationProps.properties?.description).toContain("Refused on a created space");
+    expect(relationProps.evidence?.description).toContain(
+      "REQUIRED: 1-8 distinct active memory ids",
+    );
+    expect(relationProps.properties?.description).toContain(
+      "Non-empty properties are refused",
+    );
   });
 
   it("describes supersession only for explicit memory replacement", async () => {
@@ -93,21 +92,22 @@ describe("descriptions and defaults match the wire contract", () => {
     expect(describedAs.get("resolve_entity")).not.toContain("duplicate is an error");
   });
 
-  it("marks the tools that read namespace data rather than space memories", async () => {
+  it("distinguishes space reads, namespace listing and unavailable query tracing", async () => {
     const describedAs = new Map(
       (await listTools()).map((t) => [t.name, t.description ?? ""]),
     );
-    for (const name of [
-      "reason",
-      "plan",
-      "trace_query",
-      "materialize_directives",
-      "list_spaces",
-    ]) {
-      expect(describedAs.get(name), name).toContain(
-        "Reads namespace data, not space memories",
-      );
+    for (const name of ["reason", "plan"]) {
+      expect(describedAs.get(name), name).toContain("one existing space");
     }
+    expect(describedAs.get("materialize_directives")).toContain(
+      "selected space's current textual preferences",
+    );
+    expect(describedAs.get("trace_query")).toContain(
+      "refuses query tracing on an exact space",
+    );
+    expect(describedAs.get("list_spaces")).toContain(
+      "Reads namespace data, not space memories",
+    );
   });
 
   it("requires create_statement evidence and offers the subject on the create tools", async () => {
@@ -149,15 +149,15 @@ describe("descriptions and defaults match the wire contract", () => {
     for (const value of unreachable) expect(description).not.toContain(value);
   });
 
-  it("explains that resolve_entity creation requires type_hint", async () => {
+  it("explains that resolve_entity refuses creation in an exact space", async () => {
     const tools = await listTools();
     const resolve = tools.find((tool) => tool.name === "resolve_entity");
     const allowCreate = (
       (resolve?.inputSchema.properties ?? {}) as Record<string, { description?: string }>
     ).allow_create;
     const description = allowCreate?.description ?? "";
-    expect(description).toContain("type_hint");
-    expect(description).toContain("required");
+    expect(description).toContain("True is refused in an exact space, even on a match");
+    expect(description).toContain("Use create_entity");
   });
 
   it("documents every resolve_entity outcome and ambiguity candidates", async () => {
@@ -165,9 +165,11 @@ describe("descriptions and defaults match the wire contract", () => {
     const resolve = tools.find((tool) => tool.name === "resolve_entity");
     const description = resolve?.description ?? "";
 
-    for (const outcome of ["resolved", "ambiguous", "not_found", "created"]) {
+    for (const outcome of ["resolved", "ambiguous", "not_found"]) {
       expect(description).toContain(`\`${outcome}\``);
     }
+    expect(description).not.toContain("`created`");
+    expect(description).toContain("Use create_entity");
     expect(description).toContain("candidate_ids");
     expect(description).toContain("type_hint");
     expect(description).toContain("do not treat it as a miss");
@@ -227,8 +229,8 @@ describe("descriptions and defaults match the wire contract", () => {
     const description = getSchema?.description ?? "";
 
     expect(description).toContain("declared schema document and its version");
-    expect(description).toContain("none is declared yet");
-    expect(description).toContain("normal working state");
+    expect(description).toContain("A missing schema or version returns 404");
+    expect(description).toContain("A space with no declaration can still store memories");
     expect(description).not.toContain("entity_type_id` comes from here");
   });
 
@@ -269,10 +271,10 @@ describe("descriptions and defaults match the wire contract", () => {
     expect(property("materialize_directives", "top_k").maximum).toBe(100);
     expect(property("materialize_directives", "top_k").description).toContain("1 to 100");
     expect(property("create_statement", "event_at_unix_nanos").description).toContain(
-      "Only set this when `kind` is `event`",
+      "Event instants are refused in an exact space",
     );
     expect(property("supersede_statement", "event_at_unix_nanos").description).toContain(
-      "Only set this when `kind` is `event`",
+      "An event instant is refused",
     );
 
     expect(property("list_memories", "state").enum).toEqual([

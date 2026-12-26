@@ -393,7 +393,8 @@ describe("the tools/list listing", () => {
     expect(tools.find((tool) => tool.name === "recall")?.description).toContain(
       "`claims`",
     );
-    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(45_000);
+    // The budget bounds the serialized tools/list result sent to HTTP clients.
+    expect(Buffer.byteLength(JSON.stringify({ tools }))).toBeLessThan(48_000);
   });
 
   it("still validates a bound the listing no longer shows", async () => {
