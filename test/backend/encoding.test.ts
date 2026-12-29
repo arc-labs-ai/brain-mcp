@@ -18,6 +18,7 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
+import { edgeResponse } from "./edge-bodies.js";
 
 const seen: string[] = [];
 const bodies: string[] = [];
@@ -32,7 +33,8 @@ beforeAll(async () => {
     req.on("end", () => {
       bodies.push(Buffer.concat(chunks).toString("utf8"));
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ ok: true }));
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      res.end(JSON.stringify(edgeResponse(req.method ?? "GET", path) ?? { ok: true }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -128,16 +130,6 @@ describe("brain-mcp URL construction", () => {
     expect(lastUrl()).toBe("/v1/memories/m-1/inspect");
   });
 
-  /*
-   * The query field is `type_id`, and this test asserted `entity_type_id`.
-   *
-   * `entity_type_id` is the WIRE field's name, not the query parameter's, so
-   * the edge never saw the filter: an unknown query key is dropped, the type
-   * defaulted to 0, and Brain refuses 0 with "entity_type_id filter is
-   * required in v1.0 ENTITY_LIST". Every list_entities call failed, and this
-   * test passed throughout, because it checked the name the caller used
-   * rather than the one the route reads.
-   */
   it("list_entities sends the type filter under the query field the edge reads", async () => {
     await backend().listEntities(7, { limit: 25 });
     const qs = new URLSearchParams(lastUrl().split("?")[1] ?? "");
@@ -162,39 +154,44 @@ describe("brain-mcp URL construction", () => {
 
 describe("response hygiene", () => {
   it("summarises the embedding instead of spending the agent's context on it", async () => {
-    // Measured live: artifact.vector was 4,716 of 8,701 characters — 54% of
-    // the response — and 384 raw floats are not actionable for an agent.
-    const vector = Array.from({ length: 384 }, () => 0.05);
+    // Measured live: the embedding was 4,716 of 8,701 characters — 54% of
+    // the response — and raw floats are not actionable for an agent. The
+    // dimension is the deployment's model's; 1024 is the local stack's.
+    const vector = Array.from({ length: 1024 }, () => 0.05);
     const server = createServer((_req, res) => {
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
-          found: true,
           memory_id: "42",
           text: "Ada likes dark roast",
-          artifact: { vector, record: { kind: 0 }, graph: { nodes: [], edges: [] } },
+          sections: { links: { items: [], total: 0, truncated: false } },
+          pending: [],
+          vector,
         }),
       );
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const addr = server.address();
     if (addr === null || typeof addr === "string") throw new Error("no port");
-    const backend = new BrainBackend({
-      backendUrl: `http://127.0.0.1:${addr.port}`,
-      requestTimeoutMs: 5000,
-    } as Config);
+    const backend = new BrainBackend(
+      {
+        backendUrl: `http://127.0.0.1:${addr.port}`,
+        requestTimeoutMs: 5000,
+      } as Config,
+      "brain_test_key",
+    );
 
-    const out = await backend.inspectMemory("c1", "42");
-    const artifact = out.artifact as Record<string, unknown>;
-    const summary = artifact.vector as Record<string, unknown>;
+    const out = await backend.inspectMemory("42");
+    const summary = out.vector as Record<string, unknown>;
 
     expect(Array.isArray(summary)).toBe(false);
-    expect(summary.dimensions).toBe(384);
-    // sqrt(384 * 0.05^2) = 0.9798
-    expect(summary.magnitude).toBeCloseTo(0.9798, 3);
+    expect(summary.dimensions).toBe(1024);
+    expect(summary.note).not.toMatch(/\d/);
+    // sqrt(1024 * 0.05^2) = 1.6
+    expect(summary.magnitude).toBeCloseTo(1.6, 3);
     // Everything else survives untouched.
     expect(out.text).toBe("Ada likes dark roast");
-    expect(artifact.graph).toEqual({ nodes: [], edges: [] });
+    expect(out.sections).toEqual({ links: { items: [], total: 0, truncated: false } });
     // And the response is no longer dominated by numbers.
     expect(JSON.stringify(out).length).toBeLessThan(400);
 

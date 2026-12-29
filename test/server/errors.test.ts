@@ -11,13 +11,42 @@
  */
 
 import { readFileSync } from "node:fs";
+import { BrainHttpError } from "@brain-db/sdk/http";
 import { describe, expect, it } from "vitest";
-import { BackendError } from "../../src/backend/index.js";
 import { KNOWN_PROBLEM_CODES, fail } from "../../src/server/result.js";
 
-/** Wrap a code the way `brain-edge`'s `ErrorBody` serialises it. */
+/** A code in the minimal problem document: just `code` and `detail`. */
 function wire(code: string, message = "detail from brain"): string {
-  return JSON.stringify({ error: { code, message } });
+  return JSON.stringify({ code, detail: message });
+}
+
+/**
+ * The refusal `@brain-db/sdk` raises for an HTTP answer with this status, body
+ * and `Retry-After` seconds: the problem document's `code`, its `detail` (or
+ * `title`) as the message, and its `trace_id`. A body with no code is
+ * `http_error` carrying the raw text.
+ */
+function httpError(
+  status: number,
+  body: string,
+  retryAfterSecs?: number,
+): BrainHttpError {
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    parsed = undefined;
+  }
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  return new BrainHttpError(
+    status,
+    str(parsed?.code) ?? "http_error",
+    str(parsed?.detail) ?? str(parsed?.title) ?? body,
+    {
+      traceId: str(parsed?.trace_id),
+      retryAfterMs: retryAfterSecs === undefined ? undefined : retryAfterSecs * 1000,
+    },
+  );
 }
 
 /**
@@ -74,6 +103,11 @@ const GATEWAY_CODES: ReadonlyArray<[code: string, status: number]> = [
   ["server.timeout", 504],
   ["server.error", 500],
   ["not_implemented", 501],
+  ["scope.space_required", 400],
+  ["scope.space_forbidden", 403],
+  ["scope.space_invalid", 400],
+  ["space.not_found", 404],
+  ["space.limit_reached", 403],
 ];
 
 const EDGE_CODES: ReadonlyArray<[code: string, status: number]> = [
@@ -130,6 +164,9 @@ describe("fail() error contract", () => {
       "twenty-six": 26,
       "twenty-seven": 27,
       "twenty-eight": 28,
+      "twenty-nine": 29,
+      thirty: 30,
+      "thirty-one": 31,
     };
     const m = /All ([\w-]+) codes \*\*either backend\*\* can emit/.exec(readme);
     expect(
@@ -148,7 +185,7 @@ describe("fail() error contract", () => {
 
   it("reads the gateway's RFC 7807 shape, not just the edge's envelope", () => {
     for (const [code, status] of GATEWAY_CODES) {
-      const text = textOf(new BackendError(status, problem(code, status)));
+      const text = textOf(httpError(status, problem(code, status)));
       expect(text, code).toContain(`code: ${code} http ${status}`);
       expect(text, code).toContain("error: detail from gateway");
       expect(text, code).not.toContain("(unrecognised)");
@@ -161,31 +198,24 @@ describe("fail() error contract", () => {
   it("carries the trace id so an operator can find the request", () => {
     // The gateway withholds 5xx detail from the response on purpose and logs
     // it under this id. Without it the agent reports an unfindable failure.
-    const text = textOf(new BackendError(500, problem("server.error", 500)));
+    const text = textOf(httpError(500, problem("server.error", 500)));
     expect(text).toContain("trace_id: 01a15c7b-dfe4-7420-8615-454aff2a9ef5");
   });
 
   it("prefers the server's own backoff hint over generic retry wording", () => {
-    const text = textOf(
-      new BackendError(
-        429,
-        problem("rate_limited", 429, "slow down", { retry_after: 30 }),
-      ),
-    );
+    const text = textOf(httpError(429, problem("rate_limited", 429, "slow down"), 30));
     expect(text).toMatch(/^retry: yes — wait 30s/m);
   });
 
   it("ignores a retry_after on a terminal failure", () => {
     // A stray hint must not turn "never retry" into "retry".
-    const text = textOf(
-      new BackendError(409, problem("resource.conflict", 409, "dup", { retry_after: 5 })),
-    );
+    const text = textOf(httpError(409, problem("resource.conflict", 409, "dup"), 5));
     expect(text).toMatch(/^retry: no\b/m);
   });
 
   it("renders a code, a retry verdict and a fix for each of them", () => {
     for (const [code, status] of EDGE_CODES) {
-      const text = textOf(new BackendError(status, wire(code)));
+      const text = textOf(httpError(status, wire(code)));
       expect(text, code).toContain(`code: ${code} http ${status}`);
       expect(text, code).toMatch(/^retry: (no|yes|maybe)\b/m);
       expect(text, code).toMatch(/^fix: \S/m);
@@ -196,7 +226,7 @@ describe("fail() error contract", () => {
   });
 
   it("marks a missing provider key terminal and names who fixes it", () => {
-    const text = textOf(new BackendError(409, wire("llm_credential.missing", "no key")));
+    const text = textOf(httpError(409, wire("llm_credential.missing", "no key")));
     expect(text).toContain("no LLM provider key configured");
     expect(text).toContain("Settings → Providers");
     expect(text).toMatch(/^retry: no\b/m);
@@ -208,30 +238,28 @@ describe("fail() error contract", () => {
     // the transient one as the terminal one sends an operator to configure a
     // key they already hold, and stops the agent retrying a write that would
     // have succeeded.
-    const text = textOf(new BackendError(503, wire("llm_credential.unavailable")));
+    const text = textOf(httpError(503, wire("llm_credential.unavailable")));
     expect(text).toMatch(/^retry: yes\b/m);
     expect(text).not.toContain("Settings → Providers");
     expect(text).not.toContain("no LLM provider key configured");
   });
 
   it("does not mistake an ordinary conflict for a missing key", () => {
-    const text = textOf(new BackendError(409, wire("conflict")));
+    const text = textOf(httpError(409, wire("conflict")));
     expect(text).not.toContain("no LLM provider key configured");
     expect(text).toMatch(/^retry: no\b/m);
   });
 
   it("calls a rejected request terminal and an unavailable engine transient", () => {
-    expect(textOf(new BackendError(400, wire("bad_request")))).toMatch(/^retry: no\b/m);
-    expect(textOf(new BackendError(503, wire("engine.unavailable")))).toMatch(
-      /^retry: yes\b/m,
-    );
+    expect(textOf(httpError(400, wire("bad_request")))).toMatch(/^retry: no\b/m);
+    expect(textOf(httpError(503, wire("engine.unavailable")))).toMatch(/^retry: yes\b/m);
   });
 
   it("does not match a code that only appears inside the message", () => {
     // The previous implementation substring-searched the whole body, so a
     // message *mentioning* a code was read as that code.
     const text = textOf(
-      new BackendError(
+      httpError(
         409,
         wire("conflict", "could not resolve llm_credential.missing for this namespace"),
       ),
@@ -240,19 +268,132 @@ describe("fail() error contract", () => {
     expect(text).not.toContain("Settings → Providers");
   });
 
-  it("reads a bare problem body as well as the wrapped one", () => {
-    const text = textOf(new BackendError(404, JSON.stringify({ code: "not_found" })));
+  it("tells the agent a missing space is created on first use, else to ask the user", () => {
+    const message =
+      "space not found: this space was never created; create it with SPACE_CREATE first";
+    for (const [status, body] of [
+      [400, wire("bad_request", message)],
+      [400, problem("validation.failed", 400, message)],
+      [404, problem("space.not_found", 404, "space not found")],
+    ] as const) {
+      const text = textOf(httpError(status, body));
+      expect(text).toMatch(/^retry: no\b/m);
+      expect(text).toMatch(/^fix: .*created on first use/m);
+      expect(text).toMatch(/^fix: .*Ask the user/m);
+    }
+  });
+
+  it("gives a claim edit refused on a space the correction recipe", () => {
+    for (const message of [
+      "ENTITY_UPDATE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
+      "STATEMENT_SUPERSEDE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+      "STATEMENT_DELETE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+    ]) {
+      const text = textOf(httpError(400, wire("bad_request", message)));
+      expect(text, message).toMatch(/^retry: no\b/m);
+      expect(text, message).toContain("`remember` the corrected fact");
+      expect(text, message).toContain("`forget` the memory that states the wrong one");
+      expect(text, message).toContain("`create_statement` with `evidence`");
+      expect(
+        text.split("\n").find((l) => l.startsWith("fix:")),
+        message,
+      ).not.toMatch(/supersede/i);
+      expect(text, message).not.toContain("Re-read the tool's schema");
+    }
+  });
+
+  it("says a space-wide operation is unavailable on spaces, with no correction advice", () => {
+    for (const [op, tool] of [
+      ["SPACE_DELETE", "delete_space"],
+      ["SESSION_DELETE", "delete_session"],
+      ["ENCODE_VECTOR_DIRECT", "encode_vector"],
+    ] as const) {
+      const message = `${op} is not supported on an exact space`;
+      for (const body of [
+        wire("bad_request", message),
+        problem("validation.failed", 400, message),
+      ]) {
+        const text = textOf(httpError(400, body));
+        expect(text, op).toMatch(/^retry: no\b/m);
+        expect(text, op).toContain("unavailable on spaces");
+        expect(text, op).toContain(`\`${tool}\``);
+        expect(text, op).toContain("nothing was changed");
+        expect(text, op).not.toContain("`remember`");
+        expect(text, op).not.toContain("`forget`");
+        expect(text, op).not.toContain("create_statement");
+      }
+    }
+  });
+
+  it("tells a namespace-wide recall to drop scope namespace", () => {
+    const text = textOf(
+      httpError(400, wire("bad_request", "recall requires exactly one space")),
+    );
+    expect(text).toMatch(/^retry: no\b/m);
+    expect(text).toContain('Drop `scope: "namespace"`');
+    expect(text).not.toContain("`forget`");
+  });
+
+  it("names the narrower fix for relation properties and resolve-with-create", () => {
+    const props = textOf(
+      httpError(
+        400,
+        wire(
+          "bad_request",
+          "RELATION_CREATE properties are not supported on an exact space",
+        ),
+      ),
+    );
+    expect(props).toContain("without it");
+    expect(props).not.toContain("`forget`");
+    const resolve = textOf(
+      httpError(
+        400,
+        wire(
+          "bad_request",
+          "ENTITY_RESOLVE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
+        ),
+      ),
+    );
+    expect(resolve).toContain("`allow_create`");
+    expect(resolve).toContain("`create_entity`");
+    expect(resolve).not.toContain("`forget`");
+  });
+
+  it("tells a namespace key with no space to have the client name one", () => {
+    const text = textOf(httpError(400, problem("scope.space_required", 400)));
+    expect(text).toContain("code: scope.space_required http 400");
+    expect(text).toContain("`X-Brain-Space`");
+    expect(text).toContain("`BRAIN_SPACE`");
+  });
+
+  it("keeps generic argument guidance for other bad requests", () => {
+    const text = textOf(httpError(400, wire("bad_request", "limit must be in 1..=100")));
+    expect(text).toContain("Re-read the tool's schema");
+    expect(text).not.toContain("create_space");
+  });
+
+  it("does not read a space phrase in a 5xx message as the space condition", () => {
+    const text = textOf(
+      httpError(502, wire("engine.error", "space not found while replaying")),
+    );
+    expect(text).toMatch(/^retry: maybe\b/m);
+    expect(text).not.toContain("create_space");
+  });
+
+  it("reads a problem body that carries only a code", () => {
+    const text = textOf(httpError(404, JSON.stringify({ code: "not_found" })));
     expect(text).toContain("code: not_found http 404");
   });
 
   it("flags a code it has not been taught instead of guessing silently", () => {
-    const text = textOf(new BackendError(451, wire("policy.blocked")));
+    const text = textOf(httpError(451, wire("policy.blocked")));
     expect(text).toContain("code: policy.blocked (unrecognised) http 451");
     expect(text).toMatch(/^retry: no\b/m);
   });
 
   it("falls back to the status when there is no parseable problem body", () => {
-    const text = textOf(new BackendError(500, "<html>502 Bad Gateway</html>"));
+    const text = textOf(httpError(500, "<html>502 Bad Gateway</html>"));
     expect(text).toContain("code: (none) http 500");
     expect(text).toMatch(/^retry: /m);
   });
@@ -261,7 +402,14 @@ describe("fail() error contract", () => {
     // The client mints this one itself: the request was abandoned, so whether
     // Brain applied it is genuinely unknown. An agent told only 'timed out'
     // will re-send and duplicate the memory.
-    const text = textOf(new BackendError(504, "request to /v1/memories timed out"));
+    const aborted = Object.assign(new Error("This operation was aborted"), {
+      name: "AbortError",
+    });
+    const text = textOf(
+      new BrainHttpError(0, "transport", "request to /v1/memories failed: aborted", {
+        cause: aborted,
+      }),
+    );
     expect(text).toMatch(/^retry: yes\b/m);
     expect(text).toContain("may or may not have landed");
   });
@@ -271,7 +419,7 @@ describe("fail() error contract", () => {
     // and points at an operator — which pinned guidance left over from the
     // removed shared-service-key mode. There is no server-held key on the
     // HTTP path, so a 401 is the CALLER's credential being refused.
-    const text = textOf(new BackendError(401, wire("unauthorized")));
+    const text = textOf(httpError(401, wire("unauthorized")));
     expect(text).toMatch(/^retry: no\b/m);
     expect(text).toContain("YOUR key");
     expect(text).toContain("BRAIN_MCP_API_KEY");
@@ -282,9 +430,7 @@ describe("fail() error contract", () => {
     // The one auth condition that genuinely is server-side: this server
     // refuses an uncredentialed request itself, so a key missing at the
     // gateway was lost in transit.
-    const text = textOf(
-      new BackendError(401, JSON.stringify({ code: "auth.missing_key" })),
-    );
+    const text = textOf(httpError(401, JSON.stringify({ code: "auth.missing_key" })));
     expect(text).toContain("operator");
     expect(text).toContain("Authorization");
   });
@@ -306,11 +452,13 @@ describe("fail() error contract", () => {
       "BRAIN_MCP_HOST",
       "BRAIN_MCP_REQUEST_TIMEOUT_MS",
       "BRAIN_MCP_OAUTH_ENABLED",
+      "BRAIN_SPACE",
+      "BRAIN_SUBJECT",
     ]);
 
     const invented = new Set<string>();
     for (const code of KNOWN_PROBLEM_CODES) {
-      for (const name of textOf(new BackendError(400, wire(code))).match(
+      for (const name of textOf(httpError(400, wire(code))).match(
         /\b[A-Z][A-Z0-9_]{4,}\b/g,
       ) ?? []) {
         if (!READS.has(name)) invented.add(`${code} → ${name}`);
@@ -329,13 +477,32 @@ describe("fail() error contract", () => {
   it("never describes a credential the server holds", () => {
     const offenders = KNOWN_PROBLEM_CODES.filter((code) =>
       /service key|the server's (own )?key|server-held/i.test(
-        textOf(new BackendError(400, wire(code))),
+        textOf(httpError(400, wire(code))),
       ),
     );
     expect(offenders).toEqual([]);
   });
 
-  it("survives a non-BackendError without throwing", () => {
+  it("sends an unreachable backend to an operator as transient", () => {
+    const text = textOf(
+      new BrainHttpError(0, "transport", "request failed: ECONNREFUSED", {
+        cause: new TypeError("fetch failed"),
+      }),
+    );
+    expect(text).toContain("http 502");
+    expect(text).toMatch(/^retry: yes\b/m);
+    expect(text).toContain("BRAIN_MCP_BACKEND_URL");
+  });
+
+  it("calls a request the SDK refused before sending terminal", () => {
+    const text = textOf(
+      new BrainHttpError(0, "config", "space must be a space UUID or a slug"),
+    );
+    expect(text).toContain("space must be a space UUID or a slug");
+    expect(text).toMatch(/^retry: no\b/m);
+  });
+
+  it("survives an error that is not an HTTP refusal without throwing", () => {
     expect(textOf(new Error("boom"))).toContain("error: boom");
     expect(textOf("a bare string")).toContain("a bare string");
   });

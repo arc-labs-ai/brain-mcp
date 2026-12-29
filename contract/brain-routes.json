@@ -1,6 +1,7 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
-  "generated_from": 58,
+  "source_sha256": "d5064a24e64dc814e1b2053ead592d3eeea4e0354460e929b2d8da13145b8a4b",
+  "generated_from": 70,
   "routes": [
     {
       "method": "GET",
@@ -83,8 +84,8 @@
       "path": "/v1/llm-credential"
     },
     {
-      "method": "POST",
-      "path": "/v1/llm-credential/test"
+      "method": "GET",
+      "path": "/v1/llm-credential/defaults"
     },
     {
       "method": "POST",
@@ -104,7 +105,43 @@
     },
     {
       "method": "GET",
+      "path": "/v1/memories/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories/{id}/history"
+    },
+    {
+      "method": "GET",
       "path": "/v1/memories/{id}/inspect"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories/{id}/reextract"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories/{id}/related"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories/{id}/restore"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories/{id}/similar"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories/{id}/supersede"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories/feedback"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories/speakers"
     },
     {
       "method": "POST",
@@ -187,6 +224,10 @@
       "path": "/v1/sessions/{id}"
     },
     {
+      "method": "GET",
+      "path": "/v1/sessions/{id}"
+    },
+    {
       "method": "DELETE",
       "path": "/v1/spaces"
     },
@@ -197,6 +238,14 @@
     {
       "method": "POST",
       "path": "/v1/spaces"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/spaces/{id}/state"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/spaces/{id}/status"
     },
     {
       "method": "GET",
@@ -236,24 +285,40 @@
     }
   ],
   "fields": [
+    "admit_diagnostics",
+    "admit_downgrades",
+    "admit_outcomes",
+    "age_bound_unix_nanos",
     "aliases",
-    "allow_breaking",
     "allow_create",
+    "allow_duplicates",
     "api_key",
+    "as_of",
     "as_of_record_time_unix_nanos",
+    "as_of_unix_nanos",
+    "assertions",
     "attributes",
+    "base_url",
     "budget_wall_time_ms",
     "candidate_name",
     "canonical_name",
+    "claims_cursor",
+    "client_request_id",
+    "compose_outcomes",
+    "compose_unused",
+    "compose_used",
     "confidence",
     "confidence_min",
     "confidence_threshold",
     "cursor",
     "deduplicate",
+    "definition",
     "depth",
+    "detect_findings",
     "dir",
     "direction",
     "dry_run",
+    "entity",
     "entity_anchor",
     "entity_type_id",
     "event_at_unix_nanos",
@@ -262,22 +327,33 @@
     "follow_supersession",
     "force",
     "force_drop_existing",
+    "from_cursor",
     "from_entity",
-    "from_lsn",
     "fusion",
     "goal",
+    "group",
     "hard",
+    "ids",
+    "include",
+    "include_edges",
     "include_graph",
     "include_history",
     "include_memories",
     "include_memory_edges",
     "include_merged",
+    "include_qualified",
     "include_statements",
     "include_superseded",
+    "include_text",
     "include_tombstoned",
     "include_trace",
+    "ingested_from",
+    "ingested_to",
+    "items",
     "kind",
     "kinds",
+    "label",
+    "labels",
     "limit",
     "max_branches",
     "max_depth",
@@ -293,50 +369,64 @@
     "merged",
     "message",
     "min_confidence",
+    "min_score",
     "model",
     "model_fingerprint",
-    "move_to_alias",
     "namespace",
     "new_canonical_name",
     "object",
     "observation",
-    "occurred_at_unix_nanos",
     "only_current",
+    "pipeline",
     "predicate",
     "predicates",
     "prefix",
     "properties",
     "provider",
+    "q",
     "query",
     "reason",
     "relation",
     "relation_type",
     "relation_types",
     "resolution_context",
+    "resolved_cell",
     "retrievers",
+    "salience_floor",
     "salience_hint",
+    "same_speaker",
     "schema_document",
     "schema_version",
     "scope",
+    "section_limit",
     "session",
+    "session_filter",
     "session_id",
     "sessions",
+    "sort",
     "source",
+    "source_context",
+    "speaker",
     "start",
+    "state",
     "statement",
     "strategy",
     "subject",
     "target",
     "text",
     "time_range",
+    "time_window",
     "title",
     "to_entity",
+    "trace",
     "type_hint",
     "type_id",
     "valid_from_unix_nanos",
     "valid_to_unix_nanos",
     "vector",
     "version",
+    "wait",
+    "want",
     "weight"
   ]
 }

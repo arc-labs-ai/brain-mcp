@@ -3,16 +3,8 @@
  * tools through the server, against a real (local) HTTP backend that records
  * every request.
  *
- * `remember`, `recall`, `forget`, `whoami` and `delete_space` are the ones
- * chosen because between them they cover every shape the wire contract has: a
- * write, a read, a delete, an identity call, and a destructive workspace call.
- * The set is deliberately not every tool — route coverage is guarded by
- * `route-coverage.test.ts` instead.
- *
- * This asserts the exact wire contract the MCP server emits to Brain's /v1/*
- * surface — method, path, credential, and body — which is the real integration
- * risk. It needs no Brain: the backend is a controlled stand-in returning the
- * real DTO shapes.
+ * Each registered tool has a route-table row. Focused cases assert the
+ * emitted requests and results against local HTTP fixtures.
  */
 
 import { type IncomingMessage, type Server, createServer } from "node:http";
@@ -22,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
+import { NEXT_CURSOR, edgeResponse } from "./edge-bodies.js";
 
 interface Captured {
   method: string;
@@ -31,6 +24,11 @@ interface Captured {
 }
 
 const captured: Captured[] = [];
+const resumeCursor = "resume+generation/initial=9007199254740993";
+const lagCursor = "generation:9007199254740995";
+const failureCursor = "generation:9007199254740997";
+const finalCursor = "resume+generation/final=9007199254740999";
+const terminalFailure = { state: "failed", stage: 3, cause: 2 };
 let server: Server;
 let baseUrl: string;
 
@@ -51,27 +49,155 @@ beforeAll(async () => {
       body,
     });
     res.setHeader("content-type", "application/json");
-    const path = (req.url ?? "").split("?")[0];
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = url.pathname;
+    if (path === "/v1/subscribe") {
+      res.setHeader("content-type", "text/event-stream");
+      res.end(
+        `${[
+          `event: lagged\nid: ${lagCursor}\ndata: {"first_missed":"9007199254740994","last_missed":"9007199254740995"}`,
+          `event: lifecycle\nid: ${failureCursor}\ndata: ${JSON.stringify({
+            position: "9007199254740997",
+            write_lsn: "9007199254740993",
+            member: 2,
+            attempt: "1",
+            state: terminalFailure,
+          })}`,
+          `event: closed\ndata: ${JSON.stringify({ final_cursor: finalCursor, reason: "ended" })}`,
+        ].join("\n\n")}\n\n`,
+      );
+      return;
+    }
+    if (path === "/v1/schema" && req.method !== "PUT") {
+      const response = { namespace: "acme", schema_version: 1 };
+      res.end(
+        JSON.stringify(
+          req.method === "POST"
+            ? { ...response, validation_errors: [] }
+            : {
+                ...response,
+                schema_document: "namespace acme",
+                uploaded_at_unix_nanos: 1,
+              },
+        ),
+      );
+      return;
+    }
+    if (path === "/v1/schemas") {
+      res.end(JSON.stringify({ namespace: "acme", items: [], total: 0 }));
+      return;
+    }
     if (path === "/v1/memories" && req.method === "POST") {
-      res.end(JSON.stringify({ memory_id: "42", was_deduplicated: false }));
+      res.end(
+        JSON.stringify({
+          memory_id: "42",
+          was_deduplicated: false,
+          salience: 0.5,
+          kind: "episodic",
+          ingested_at: "2",
+          auto_edges_added: 0,
+          lsn: "2",
+          space_id: "s",
+          session_id: "0",
+          edges_out_count: 0,
+          embedding_model_fp: "fp",
+          pending_stages: [],
+          has_active_schema: false,
+          processing_lag: 0,
+        }),
+      );
     } else if (path === "/v1/recall") {
       res.end(
         JSON.stringify({
-          answer_kind: "single",
-          memories: [{ memory_id: "42", text: "Ada likes dark roast" }],
+          shape: "passages",
+          evidence_complete: true,
+          relevance: "matched",
+          memories: [
+            {
+              memory_id: "42",
+              text: "Ada likes dark roast",
+              creator: "Ada",
+              similarity_score: 0.8,
+              confidence: 0.8,
+              salience_now: 0.5,
+              kind: "episodic",
+              score: 1,
+              lifecycle: { state: "current" },
+              pipeline: { state: "settled" },
+              counts: { state: "unknown", reason: "unavailable" },
+              session_ordinal: null,
+              matched_question: null,
+              space_id: "s",
+              session_id: "0",
+              ingested_at: "2",
+              edges: null,
+              contributing_retrievers: ["semantic"],
+              fused_score: 0.5,
+              claims: [],
+              exchange: [
+                {
+                  memory_id: "41",
+                  text: "Which coffee do you like?",
+                  ingested_at: "1",
+                  creator: null,
+                  matched: false,
+                },
+                {
+                  memory_id: "42",
+                  text: "Ada likes dark roast",
+                  ingested_at: "2",
+                  creator: "Ada",
+                  matched: true,
+                },
+              ],
+              rerank_score: null,
+              salience_initial: 0.5,
+              lsn: "2",
+              flags: 0,
+              consolidated_at_unix_nanos: null,
+              edges_out_count: 0,
+              edges_in_count: 0,
+            },
+          ],
+          sets: [],
+          paths: [],
+          shape_disposition: "not_declared",
+          claims: [],
+          is_final: true,
+          cumulative_count: 1,
+          estimated_remaining: 0,
+          settled_through_lsn: "2",
+          accepted_write_lsn: "2",
         }),
       );
+    } else if (
+      path === "/v1/memories/404/supersede" ||
+      (path === "/v1/memories" &&
+        req.method === "DELETE" &&
+        (body as { memory_id?: string })?.memory_id === "404")
+    ) {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ code: "resource.not_found", detail: "Memory missing" }));
     } else if (path === "/v1/memories" && req.method === "DELETE") {
       res.end(JSON.stringify({ forgotten: true }));
+    } else if (
+      path === "/v1/memories/42/inspect" &&
+      url.searchParams.get("include") === "vector"
+    ) {
+      res.end(
+        JSON.stringify({ ...(edgeResponse("GET", path) as object), vector: [1, 0] }),
+      );
     } else if (path === "/v1/whoami") {
       // `space_id` is part of the real DTO and `delete_space` confirms
       // against it, so the stand-in has to carry it.
       res.end(JSON.stringify({ namespace: "acme", space_id: "s", bound: true }));
     } else {
-      // Permissive 200 for the route-table sweep below. The four cases above
-      // keep their exact DTOs because those tests assert on the mapped result;
-      // the sweep asserts only on the request, so the response just has to be
-      // rich enough that result mapping does not throw and mask a route match.
+      const answer = edgeResponse(req.method ?? "", path);
+      if (answer !== undefined) {
+        res.end(JSON.stringify(answer));
+        return;
+      }
+      // Route-only cases check the outbound request.
       res.end(
         JSON.stringify({
           memory_id: "42",
@@ -81,7 +207,8 @@ beforeAll(async () => {
           session_id: "sess",
           namespace: "acme",
           space_id: "s",
-          answer_kind: "none",
+          shape: "passages",
+          evidence_complete: true,
           memories: [],
           items: [],
           entities: [],
@@ -139,41 +266,261 @@ async function client(credential = "brain_test_key"): Promise<Client> {
 }
 
 describe("brain-mcp → /v1/* contract", () => {
-  it("remember → POST /v1/memories as the caller's credential + {text}", async () => {
+  it("preserves settlement cursors, lag and terminal failure", async () => {
+    captured.length = 0;
+    const c = await client();
+    try {
+      const result = await c.callTool({
+        name: "subscribe_events",
+        arguments: { from_cursor: resumeCursor, max_events: 3, wait_ms: 2000 },
+      });
+      const request = captured.at(-1);
+      expect(request?.method).toBe("GET");
+      const url = new URL(request?.url ?? "", baseUrl);
+      expect(url.pathname).toBe("/v1/subscribe");
+      expect(url.searchParams.get("from_cursor")).toBe(resumeCursor);
+      expect(result.isError).toBeFalsy();
+      const [content] = result.content as Array<{ type: string; text: string }>;
+      expect(content?.type).toBe("text");
+      expect(JSON.parse(content.text)).toEqual({
+        events: [
+          {
+            kind: "lagged",
+            cursor: lagCursor,
+            first_missed: "9007199254740994",
+            last_missed: "9007199254740995",
+          },
+          {
+            kind: "lifecycle",
+            cursor: failureCursor,
+            position: "9007199254740997",
+            write_lsn: "9007199254740993",
+            member: 2,
+            attempt: "1",
+            state: { state: "failed", stage: 3, cause: 2 },
+          },
+        ],
+        final_cursor: finalCursor,
+        truncated: false,
+      });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("remember → POST /v1/memories as the caller's credential and explicit creator", async () => {
     captured.length = 0;
     const c = await client();
     const res = await c.callTool({
       name: "remember",
-      arguments: { content: "Ada likes dark roast" },
+      arguments: {
+        content: "Ada likes dark roast",
+        creator: "Ada",
+        subject: "ada",
+        client_request_id: "é".repeat(64),
+      },
     });
     expect(res.isError).toBeFalsy();
     const req = captured.at(-1);
     expect(req?.method).toBe("POST");
     expect(req?.url).toBe("/v1/memories");
     expect(req?.headers.authorization).toBe("Bearer brain_test_key");
-    // The scope headers are deliberately NOT sent. The gateway reads them only
-    // for console JWTs and ignores them for API keys, so sending them alongside
-    // a key was a no-op that read like isolation. Asserted so a well-meaning
-    // re-add has to come past this test.
     expect(req?.headers["x-brain-namespace"]).toBeUndefined();
     expect(req?.headers["x-brain-space"]).toBeUndefined();
-    expect(req?.body).toEqual({ text: "Ada likes dark roast" });
+    expect(req?.headers["x-brain-subject"]).toBe("ada");
+    expect(req?.body).toEqual({
+      text: "Ada likes dark roast",
+      source_context: { creator: "Ada" },
+      client_request_id: "é".repeat(64),
+    });
     await c.close();
   });
 
-  it("recall → POST /v1/recall with {query, max_results} and returns hits", async () => {
+  it("supersedes the first replacement atomically and then forgets the remaining ids", async () => {
     captured.length = 0;
     const c = await client();
+    const result = await c.callTool({
+      name: "remember",
+      arguments: {
+        content: "Ada likes light roast",
+        replaces: ["41", "42", "41", "42", "77"],
+        session: 3,
+        subject: "ada",
+        creator: "Ada",
+        created_at: "1000",
+        client_request_id: "correction-41",
+      },
+    });
+    await c.close();
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toEqual([
+      { type: "text", text: JSON.stringify({ memory_id: "77", replaced: ["41", "42"] }) },
+    ]);
+    expect(captured.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      "POST /v1/memories/41/supersede",
+      "DELETE /v1/memories",
+    ]);
+    expect(captured[0]?.headers["x-brain-subject"]).toBe("ada");
+    expect(captured[0]?.body).toEqual({
+      text: "Ada likes light roast",
+      session: "3",
+      source_context: {
+        creator: "Ada",
+        created_at: { value: { instant: "1000" }, precision: "nanos" },
+      },
+      client_request_id: "correction-41",
+    });
+    expect(captured[1]?.body).toEqual({ memory_id: "42", hard: false });
+  });
+
+  it("reports a failed supersede without encoding or forgetting any memory", async () => {
+    captured.length = 0;
+    const c = await client();
+    const result = await c.callTool({
+      name: "remember",
+      arguments: { content: "x", subject: "ada", replaces: ["404", "42"], force: true },
+    });
+    await c.close();
+    expect(result.isError).toBe(true);
+    expect(captured.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      "POST /v1/memories/404/supersede",
+    ]);
+  });
+
+  it("reports a failed forget alongside the successful supersede and other forgets", async () => {
+    captured.length = 0;
+    const c = await client();
+    const result = await c.callTool({
+      name: "remember",
+      arguments: {
+        content: "x",
+        subject: "ada",
+        replaces: ["41", "404", "42"],
+        force: true,
+      },
+    });
+    await c.close();
+    expect(result.isError).toBeFalsy();
+    const [{ text }] = result.content as [{ text: string }];
+    expect(JSON.parse(text)).toEqual({
+      memory_id: "77",
+      replaced: ["41", "42"],
+      replace_failed: [expect.stringContaining("404 was not forgotten")],
+    });
+  });
+
+  it("refuses a correlation id over 128 UTF-8 bytes before a request", async () => {
+    captured.length = 0;
+    const c = await client();
+    const result = await c.callTool({
+      name: "remember",
+      arguments: { content: "x", subject: "ada", client_request_id: "é".repeat(65) },
+    });
+    await c.close();
+    expect(result.isError).toBe(true);
+    expect(captured).toEqual([]);
+  });
+
+  it("memoryVector asks inspect to include the embedding", async () => {
+    captured.length = 0;
+    const backend = new BrainBackend(makeConfig(), "brain_test_key");
+    expect(await backend.memoryVector("42")).toEqual(Float32Array.of(1, 0));
+    expect(captured.at(-1)?.method).toBe("GET");
+    expect(captured.at(-1)?.url).toBe("/v1/memories/42/inspect?include=vector");
+  });
+
+  it.each([
+    ["record", { trace: false }, "trace is not accepted for the record view"],
+    ["similar", { cursor: NEXT_CURSOR }, "cursor is not accepted for the similar view"],
+    ["anatomy", { limit: 10 }, "anatomy paging requires trace: true"],
+    [
+      "anatomy",
+      { cursors: { assertions: "cursor" }, trace: false },
+      "anatomy paging requires trace: true",
+    ],
+    ["history", { limit: 101 }, "limit must be at most 100 for this view"],
+  ] as const)(
+    "inspect_memory %s refuses incompatible arguments before a request",
+    async (view, args, message) => {
+      captured.length = 0;
+      const c = await client();
+      const result = await c.callTool({
+        name: "inspect_memory",
+        arguments: { memory_id: "42", view, ...args },
+      });
+      await c.close();
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([
+        { type: "text", text: expect.stringContaining(message) },
+      ]);
+      expect(captured).toEqual([]);
+    },
+  );
+
+  it.each([{ limit: 10 }, { cursor: NEXT_CURSOR }])(
+    "list_sessions refuses paging %j for a single session",
+    async (paging) => {
+      captured.length = 0;
+      const c = await client();
+      const result = await c.callTool({
+        name: "list_sessions",
+        arguments: { session_id: 0, ...paging },
+      });
+      await c.close();
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(
+            "session_id cannot be combined with limit or cursor",
+          ),
+        },
+      ]);
+      expect(captured).toEqual([]);
+    },
+  );
+
+  it("recall sends the speaker and time window and returns hits", async () => {
+    captured.length = 0;
+    const c = await client();
+    const requested = 5;
     const res = await c.callTool({
       name: "recall",
-      arguments: { query: "coffee?", max_results: 5 },
+      arguments: {
+        query: "coffee?",
+        max_results: requested,
+        speaker: "Ada",
+        time_window: { from_unix_nanos: "1000", until_unix_nanos: "2000" },
+      },
     });
     const req = captured.at(-1);
     expect(req?.method).toBe("POST");
     expect(req?.url).toBe("/v1/recall");
-    expect(req?.body).toEqual({ query: "coffee?", max_results: 5 });
+    // A folded recall requests twice the asked count, so folding
+    // near-duplicates still fills the requested number of entries.
+    expect(req?.body).toEqual({
+      query: "coffee?",
+      max_results: requested * 2,
+      speaker: "Ada",
+      time_window: { from_unix_nanos: 1000, until_unix_nanos: 2000 },
+    });
     const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
-    expect(text).toContain("dark roast");
+    expect(JSON.parse(text).memories[0].creator).toBe("Ada");
+    expect(JSON.parse(text).memories[0].exchange).toEqual([
+      {
+        memory_id: "41",
+        text: "Which coffee do you like?",
+        at: "1970-01-01T00:00:00Z",
+        matched: false,
+      },
+      {
+        memory_id: "42",
+        text: "Ada likes dark roast",
+        at: "1970-01-01T00:00:00Z",
+        creator: "Ada",
+        matched: true,
+      },
+    ]);
     await c.close();
   });
 
@@ -226,10 +573,19 @@ describe("brain-mcp → /v1/* contract", () => {
     captured.length = 0;
     const alice = await client("brain_alice");
     const bob = await client("brain_bob");
-    await alice.callTool({ name: "remember", arguments: { content: "alice's" } });
-    await bob.callTool({ name: "remember", arguments: { content: "bob's" } });
+    await alice.callTool({
+      name: "remember",
+      arguments: { content: "alice's", subject: "alice" },
+    });
+    await bob.callTool({
+      name: "remember",
+      arguments: { content: "bob's", subject: "bob" },
+    });
+    // Each remember is a near-duplicate recall, then the write.
     expect(captured.map((c) => c.headers.authorization)).toEqual([
       "Bearer brain_alice",
+      "Bearer brain_alice",
+      "Bearer brain_bob",
       "Bearer brain_bob",
     ]);
     await alice.close();
@@ -237,27 +593,14 @@ describe("brain-mcp → /v1/* contract", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Every tool, not four of them.
-//
-// The four tests above assert request *bodies* precisely, which is worth doing
-// for the core loop. But they covered 4 of 49 tools, so the method and path
-// of the other 45 — the thing this file calls "the real integration risk" —
-// were unverified. A tool pointed at a route the edge does not serve would
-// have passed every test in this repo and failed on first contact.
-//
-// Each row was produced by driving the tool and recording what it emitted,
-// then checking that route against brain-sdk's `contract/http-routes.json` —
-// the manifest generated from brain-edge's own source. All 49 matched a route
-// the edge actually serves, so this table is pinned truth rather than pinned
-// behaviour. Re-run that cross-check when the edge's surface moves.
-// ---------------------------------------------------------------------------
-
 interface RouteCase {
   tool: string;
   args: Record<string, unknown>;
   method: string;
   path: string;
+  query?: Record<string, string>;
+  body?: Record<string, unknown>;
+  succeeds?: boolean;
 }
 
 /**
@@ -269,6 +612,17 @@ interface RouteCase {
  */
 const KEY_ENV = "BRAIN_MCP_TEST_PROVIDER_KEY";
 process.env[KEY_ENV] = "sk-test-not-a-real-key";
+
+const inspectCursors = {
+  assertions: Buffer.alloc(54, 1).toString("base64url"),
+  detect_findings: Buffer.alloc(54, 2).toString("base64url"),
+  compose_used: Buffer.alloc(54, 3).toString("base64url"),
+  compose_unused: Buffer.alloc(54, 4).toString("base64url"),
+  compose_outcomes: Buffer.alloc(54, 5).toString("base64url"),
+  admit_outcomes: Buffer.alloc(54, 6).toString("base64url"),
+  admit_downgrades: Buffer.alloc(54, 7).toString("base64url"),
+  admit_diagnostics: Buffer.alloc(54, 8).toString("base64url"),
+};
 
 const ROUTES: RouteCase[] = [
   { tool: "capabilities", args: {}, method: "GET", path: "/v1/capabilities" },
@@ -297,6 +651,7 @@ const ROUTES: RouteCase[] = [
       subject: "x",
       predicate: "acme:prefers",
       object: { kind: "entity", id: "e1" },
+      evidence: ["42"],
     },
     method: "POST",
     path: "/v1/statements",
@@ -333,9 +688,10 @@ const ROUTES: RouteCase[] = [
   },
   {
     tool: "entity_relations",
-    args: { entity_id: "x" },
+    args: { entity_id: "x", as_of_unix_nanos: "1000" },
     method: "GET",
     path: "/v1/entities/x/relations",
+    query: { as_of_unix_nanos: "1000" },
   },
   {
     tool: "explain_query",
@@ -358,12 +714,80 @@ const ROUTES: RouteCase[] = [
     method: "GET",
     path: "/v1/statements/x",
   },
-  { tool: "graph", args: {}, method: "GET", path: "/v1/graph" },
+  {
+    tool: "graph",
+    args: { as_of_unix_nanos: "1000" },
+    method: "GET",
+    path: "/v1/graph",
+    query: { as_of_unix_nanos: "1000" },
+  },
   {
     tool: "inspect_memory",
-    args: { memory_id: "x" },
+    args: { memory_id: "42" },
     method: "GET",
-    path: "/v1/memories/x/inspect",
+    path: "/v1/memories/42/inspect",
+    query: {},
+  },
+  {
+    tool: "inspect_memory",
+    args: {
+      memory_id: "42",
+      view: "anatomy",
+      as_of: "1000",
+      section_limit: 200,
+      trace: true,
+      limit: 3,
+      cursors: inspectCursors,
+    },
+    method: "GET",
+    path: "/v1/memories/42/inspect",
+    query: {
+      ...inspectCursors,
+      as_of: "1000",
+      section_limit: "200",
+      trace: "true",
+      limit: "3",
+    },
+  },
+  {
+    tool: "inspect_memory",
+    args: { memory_id: "42", view: "record" },
+    method: "GET",
+    path: "/v1/memories/42",
+    succeeds: true,
+  },
+  {
+    tool: "inspect_memory",
+    args: { memory_id: "42", view: "history", limit: 3, cursor: NEXT_CURSOR },
+    method: "GET",
+    path: "/v1/memories/42/history",
+    query: { limit: "3", cursor: NEXT_CURSOR },
+  },
+  {
+    tool: "inspect_memory",
+    args: {
+      memory_id: "42",
+      view: "related",
+      group: "shared_entity",
+      limit: 4,
+      cursor: NEXT_CURSOR,
+    },
+    method: "GET",
+    path: "/v1/memories/42/related",
+    query: { group: "shared_entity", limit: "4", cursor: NEXT_CURSOR },
+  },
+  {
+    tool: "inspect_memory",
+    args: {
+      memory_id: "42",
+      view: "similar",
+      limit: 5,
+      min_score: 0,
+      same_speaker: false,
+    },
+    method: "GET",
+    path: "/v1/memories/42/similar",
+    query: { limit: "5", min_score: "0", same_speaker: "false" },
   },
   {
     tool: "link",
@@ -379,17 +803,83 @@ const ROUTES: RouteCase[] = [
   },
   { tool: "list_entity_types", args: {}, method: "GET", path: "/v1/entity-types" },
   { tool: "list_extractors", args: {}, method: "GET", path: "/v1/extractors" },
-  { tool: "list_memories", args: {}, method: "GET", path: "/v1/memories" },
+  {
+    tool: "list_memories",
+    args: { q: "dark roast", speaker: "Ada", ingested_from: "1000", ingested_to: "2000" },
+    method: "GET",
+    path: "/v1/memories",
+    query: {
+      q: "dark roast",
+      speaker: "Ada",
+      ingested_from: "1000",
+      ingested_to: "2000",
+    },
+  },
   { tool: "list_schema_versions", args: {}, method: "GET", path: "/v1/schemas" },
   { tool: "list_sessions", args: {}, method: "GET", path: "/v1/sessions" },
+  {
+    tool: "list_sessions",
+    args: { session_id: 0 },
+    method: "GET",
+    path: "/v1/sessions/0",
+    succeeds: true,
+  },
+  {
+    tool: "list_speakers",
+    args: { limit: 10, cursor: NEXT_CURSOR },
+    method: "GET",
+    path: "/v1/memories/speakers",
+    query: { limit: "10", cursor: NEXT_CURSOR },
+  },
   { tool: "list_spaces", args: {}, method: "GET", path: "/v1/spaces" },
+  {
+    tool: "space_state",
+    args: { space: "01a26943-6082-7f03-a038-8c6799bae39b" },
+    method: "GET",
+    path: "/v1/spaces/01a26943-6082-7f03-a038-8c6799bae39b/state",
+  },
+  {
+    tool: "space_state",
+    args: { space: "01a26943-6082-7f03-a038-8c6799bae39b", view: "status" },
+    method: "GET",
+    path: "/v1/spaces/01a26943-6082-7f03-a038-8c6799bae39b/status",
+    succeeds: true,
+  },
   { tool: "list_statements", args: {}, method: "GET", path: "/v1/statements" },
   { tool: "llm_credential_status", args: {}, method: "GET", path: "/v1/llm-credential" },
+  {
+    tool: "llm_credential_status",
+    args: { defaults: true },
+    method: "GET",
+    path: "/v1/llm-credential/defaults",
+    succeeds: true,
+  },
   {
     tool: "materialize_directives",
     args: {},
     method: "POST",
     path: "/v1/procedural/materialize",
+  },
+  {
+    tool: "memory_feedback",
+    args: { items: [{ memory_id: "42", verdict: "used" }] },
+    method: "POST",
+    path: "/v1/memories/feedback",
+    body: { items: [{ memory_id: "42", verdict: "used" }] },
+  },
+  {
+    tool: "memory_lifecycle",
+    args: { memory_id: "42", action: "restore" },
+    method: "POST",
+    path: "/v1/memories/42/restore",
+    succeeds: true,
+  },
+  {
+    tool: "memory_lifecycle",
+    args: { memory_id: "42", action: "reextract" },
+    method: "POST",
+    path: "/v1/memories/42/reextract",
+    succeeds: true,
   },
   {
     tool: "merge_entities",
@@ -399,8 +889,26 @@ const ROUTES: RouteCase[] = [
   },
   { tool: "plan", args: { start: "x", goal: "x" }, method: "POST", path: "/v1/plan" },
   { tool: "reason", args: { observation: "x" }, method: "POST", path: "/v1/reason" },
-  { tool: "recall", args: { query: "x" }, method: "POST", path: "/v1/recall" },
-  { tool: "remember", args: { content: "x" }, method: "POST", path: "/v1/memories" },
+  {
+    tool: "recall",
+    args: { query: "x", detail: "full", time_window: { reference_unix_nanos: "1000" } },
+    method: "POST",
+    path: "/v1/recall",
+    body: { query: "x", time_window: { reference_unix_nanos: 1000 } },
+  },
+  {
+    tool: "remember",
+    args: { content: "x", subject: "test-user" },
+    method: "POST",
+    path: "/v1/memories",
+  },
+  {
+    tool: "remember",
+    args: { content: "x", subject: "test-user", replaces: ["42"] },
+    method: "POST",
+    path: "/v1/memories/42/supersede",
+    succeeds: true,
+  },
   {
     tool: "rename_entity",
     args: { entity_id: "x", new_canonical_name: "x" },
@@ -451,9 +959,10 @@ const ROUTES: RouteCase[] = [
   { tool: "trace_query", args: { text: "x" }, method: "POST", path: "/v1/query/trace" },
   {
     tool: "traverse_entity",
-    args: { entity_id: "x" },
+    args: { entity_id: "x", as_of_unix_nanos: "1000", include_qualified: true },
     method: "POST",
     path: "/v1/entities/x/traverse",
+    body: { as_of_unix_nanos: 1000, include_qualified: true },
   },
   {
     tool: "unlink",
@@ -543,18 +1052,10 @@ const ROUTES: RouteCase[] = [
     method: "PUT",
     path: "/v1/llm-credential",
   },
-  {
-    tool: "test_llm_credential",
-    args: { provider: "openai", model: "gpt-4o-mini", api_key_env: KEY_ENV },
-    method: "POST",
-    path: "/v1/llm-credential/test",
-  },
 ];
 
 describe("every tool's route", () => {
   it("covers every registered tool", async () => {
-    // The coverage gate. A tool added without a row here is a tool whose
-    // route nothing checks, which is exactly the hole this suite was in.
     const c = await client();
     const { tools } = await c.listTools();
     await c.close();
@@ -568,21 +1069,34 @@ describe("every tool's route", () => {
     expect(stale, "route-table rows for tools that do not exist").toEqual([]);
   });
 
-  it.each(ROUTES)("$tool → $method $path", async ({ tool, args, method, path }) => {
-    captured.length = 0;
-    const c = await client();
-    await c.callTool({ name: tool, arguments: args });
-    const req = captured.at(-1);
-    expect(req, `${tool} sent no request at all`).toBeDefined();
-    expect(req?.method, `${tool} method`).toBe(method);
-    expect((req?.url ?? "").split("?")[0], `${tool} path`).toBe(path);
-    // Pass-through holds for every tool, not just the ones with their own test.
-    expect(req?.headers.authorization, `${tool} credential`).toBe(
-      "Bearer brain_test_key",
-    );
-    // And no tool reintroduces the scope headers the gateway ignores for keys.
-    expect(req?.headers["x-brain-namespace"], `${tool} namespace header`).toBeUndefined();
-    expect(req?.headers["x-brain-space"], `${tool} space header`).toBeUndefined();
-    await c.close();
-  });
+  it.each(ROUTES)(
+    "$tool → $method $path",
+    async ({ tool, args, method, path, query, body, succeeds }) => {
+      captured.length = 0;
+      const c = await client();
+      const result = await c.callTool({ name: tool, arguments: args });
+      await c.close();
+      const req = captured.at(-1);
+      expect(req, `${tool} sent no request at all`).toBeDefined();
+      expect(req?.method, `${tool} method`).toBe(method);
+      const url = new URL(req?.url ?? "", baseUrl);
+      expect(url.pathname, `${tool} path`).toBe(path);
+      if (query !== undefined)
+        expect(Object.fromEntries(url.searchParams)).toEqual(query);
+      if (body !== undefined) expect(req?.body).toEqual(body);
+      if (succeeds || query !== undefined || body !== undefined) {
+        expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      }
+      // Pass-through holds for every tool, not just the ones with their own test.
+      expect(req?.headers.authorization, `${tool} credential`).toBe(
+        "Bearer brain_test_key",
+      );
+      // And no tool reintroduces the scope headers the gateway ignores for keys.
+      expect(
+        req?.headers["x-brain-namespace"],
+        `${tool} namespace header`,
+      ).toBeUndefined();
+      expect(req?.headers["x-brain-space"], `${tool} space header`).toBeUndefined();
+    },
+  );
 });

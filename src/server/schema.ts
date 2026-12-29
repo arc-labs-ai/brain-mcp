@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { SUBJECT_MAX_BYTES } from "../config/index.js";
 
 /**
  * A unix-nanosecond instant, in a form an agent can actually produce.
@@ -93,12 +94,73 @@ export const unixNanos = z
 export const cursor = z
   .string()
   .min(1)
+  .describe("From `next_cursor`, with the same filters.");
+
+/**
+ * Paging for the unfiltered cursor lists: sessions, spaces, entity types and
+ * extractors. A tool returns one page as `{data, meta}`; a page may hold
+ * fewer than `limit` rows, even none, while `meta.next_cursor` is present,
+ * and the listing ends only when `meta.next_cursor` is absent.
+ */
+export const listPage = {
+  limit: z.number().int().min(1).max(200).optional(),
+  cursor: z
+    .string()
+    .regex(/^[0-9a-f]+$/, "a cursor is the lowercase hex of `meta.next_cursor`")
+    .optional()
+    .describe(
+      "Previous page's `meta.next_cursor`. Read on until it is absent; a page may be short or empty.",
+    ),
+};
+
+/**
+ * The spaces `list_spaces` keeps: 1-200 distinct `space_id`s, sent to the
+ * edge comma-joined, so an id may not hold a comma. An id naming no space of
+ * the namespace is absent from the page, not refused.
+ */
+export const spaceIds = z
+  .array(
+    z
+      .string()
+      .refine((id) => id.trim() !== "", { message: "a space id is not blank" })
+      .refine((id) => !id.includes(","), { message: "a space id holds no comma" }),
+  )
+  .min(1)
+  .max(200)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "ids must name distinct spaces",
+  })
+  .describe("Only these `space_id`s (max 200).");
+
+/** Include tombstoned rows. Memories removed by `forget` never come back. */
+export const includeTombstoned = z.boolean();
+
+/**
+ * The end user a write is filed under, sent as `X-Brain-Subject` for that one
+ * call. Omitted, the caller's own subject applies: the `X-Brain-Subject` the
+ * MCP client sent over HTTP, or `BRAIN_SUBJECT` on stdio. Brain records a
+ * write's extracted entities, statements and relations under its subject and
+ * discards them when there is none. Measured in bytes; Brain refuses a longer
+ * one rather than truncating it.
+ */
+export const endUserSubject = z
+  .string()
+  .min(1)
+  .refine((v) => new TextEncoder().encode(v).length <= SUBJECT_MAX_BYTES, {
+    message: `subject must be at most ${SUBJECT_MAX_BYTES} bytes`,
+  })
   .describe(
-    "Opaque cursor from a previous page's `next_cursor`. Repeat the SAME " +
-      "filters alongside it — a cursor is bound to the filters that made it.",
+    'End user it belongs to ("niraj"), not an entity. Default: the connection\'s.',
   );
 
-/** Tombstone filtering does not surface memories removed by `forget`. */
-export const includeTombstoned = z
-  .boolean()
-  .describe("Does not reveal memories removed by `forget`; default false.");
+/**
+ * Memory ids a space claim rests on: 1-8 distinct 128-bit decimal strings.
+ * Brain refuses a claim on a space without them.
+ */
+export const claimEvidence = z
+  .array(z.string().regex(/^\d+$/, "a memory id is a decimal string"))
+  .min(1)
+  .max(8)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "evidence must name distinct memory ids",
+  });
