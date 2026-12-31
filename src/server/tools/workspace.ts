@@ -1,27 +1,13 @@
-/**
- * Sessions and spaces — the containers the memories sit in.
- *
- * None of `POST`/`GET`/`DELETE /v1/spaces` takes a path parameter, because
- * all three act on the CALLER'S OWN space, which Brain resolves from the
- * credential. A delete is therefore not "remove a space" but "erase this
- * workspace", and the request carries no id that could fail to match.
- *
- * `delete_space` supplies that missing id itself: the caller has to name the
- * space it believes it is erasing, and the name is checked against the one
- * the credential actually resolves to before anything is deleted. A caller
- * that is in a different workspace than it thinks gets a refusal instead of
- * an erasure.
- *
- * Registered onto a server built in `../index.ts`.
- */
+/** Sessions, space lifecycle and the change feed for the addressed workspace. */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { BrainBackend } from "../../backend/index.js";
 import { fail, ok, refuse } from "../result.js";
+import { listPage, spaceIds } from "../schema.js";
+import { type ToolDefinition, defineTool } from "../surface.js";
 
-export function registerWorkspaceTools(server: McpServer, backend: BrainBackend): void {
-  server.registerTool(
+export const workspaceTools: readonly ToolDefinition[] = [
+  defineTool(
     "create_session",
     {
       annotations: {
@@ -31,29 +17,25 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Create session",
       description:
-        "Provision a session to attribute later writes to, so one " +
-        "conversation's memories can be told apart from another's. The id is " +
-        "yours to choose — use the conversation id you already have rather " +
-        "than keeping a mapping — and the call is idempotent on it, so " +
-        "calling it again at the start of a resumed conversation is safe.",
+        "Group memory writes in a new session in this space. Existing session: `created: false`.",
       inputSchema: {
         session_id: z
           .number()
           .int()
           .nonnegative()
-          .describe("The session id to provision. Yours to choose; reuse is idempotent."),
-        title: z.string().optional().describe("A human label."),
+          .describe("Nonzero integer session ID."),
+        title: z.string().optional().describe("Title, max 256 UTF-8 bytes."),
       },
     },
-    async ({ session_id, title }) => {
+    async (backend, { session_id, title }) => {
       try {
         return ok(await backend.createSession(session_id, title));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "list_sessions",
     {
       annotations: {
@@ -63,20 +45,33 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "List sessions",
       description:
-        "The sessions in this SPACE, newest activity first. A session groups memories inside a space; it is not an isolation boundary, and a recall spans every session unless it filters. Note that everything `remember` writes lands in session 0, the default — so these are the sessions a client created explicitly, not a record of your own writes.",
+        "Read by ID or page through sessions in this space, most recently active first.",
       inputSchema: {
-        limit: z.number().int().min(1).max(200).optional().describe("Page size."),
+        ...listPage,
+        session_id: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe("Omit limit and cursor when reading by ID."),
       },
     },
-    async ({ limit }) => {
+    async (backend, { limit, cursor, session_id }) => {
+      if (session_id !== undefined && (limit !== undefined || cursor !== undefined)) {
+        return refuse(
+          "session_id cannot be combined with limit or cursor",
+          "omit the paging arguments to read one session",
+        );
+      }
       try {
-        return ok(await backend.listSessions(limit));
+        if (session_id !== undefined) return ok(await backend.getSession(session_id));
+        return ok(await backend.listSessions({ limit, cursor }));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "delete_session",
     {
       annotations: {
@@ -86,26 +81,24 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Delete session",
       description:
-        "Retire a session. Soft by default, which leaves its memories in " +
-        "place and only stops the session being listed. `hard` erases it, and " +
-        "has to be asked for by name.",
+        "Delete a session and forget its memories in this space. A hard delete is refused under legal hold.",
       inputSchema: {
-        session_id: z.number().int().nonnegative().describe("The session to retire."),
+        session_id: z.number().int().nonnegative().describe("Nonzero session ID."),
         hard: z
           .boolean()
           .optional()
-          .describe("Erase rather than tombstone. Defaults to false."),
+          .describe("True permanently erases memories. Default: soft deletion."),
       },
     },
-    async ({ session_id, hard }) => {
+    async (backend, { session_id, hard }) => {
       try {
         return ok(await backend.deleteSession(session_id, hard));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "list_spaces",
     {
       annotations: {
@@ -115,22 +108,57 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "List spaces",
       description:
-        "The spaces this credential can see, with when each was last active. " +
-        "Use whoami to find out which one you are writing to.",
-      inputSchema: {
-        limit: z.number().int().min(1).max(200).optional().describe("Page size."),
-      },
+        "List visible spaces by ID. Reads namespace data, not space " +
+        "memories; `whoami` names yours. `meta.cross_shard_complete: false` " +
+        "marks a partial list.",
+      inputSchema: { ...listPage, ids: spaceIds.optional() },
     },
-    async ({ limit }) => {
+    async (backend, { limit, cursor, ids }) => {
       try {
-        return ok(await backend.listSpaces(limit));
+        return ok(await backend.listSpaces({ limit, cursor, ids }));
       } catch (err) {
         return fail(err);
       }
     },
-  );
+  ),
 
-  server.registerTool(
+  defineTool(
+    "space_state",
+    {
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      title: "Space state",
+      description:
+        "`state` (default): counts and stored bytes, " +
+        "`unknown` while rebuilding. `status`: " +
+        "settlement frontier and write failures.",
+      inputSchema: {
+        space: z
+          .string()
+          .min(1)
+          .describe(
+            "Addressed `space_id` or slug from `whoami`. Other spaces return 404.",
+          ),
+        view: z.enum(["state", "status"]).default("state"),
+      },
+    },
+    async (backend, { space, view }) => {
+      try {
+        return ok(
+          view === "status"
+            ? await backend.spaceStatus(space)
+            : await backend.spaceState(space),
+        );
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  ),
+
+  defineTool(
     "create_space",
     {
       annotations: {
@@ -140,39 +168,21 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Provision this space",
       description:
-        "Make sure THIS caller's space exists, and report its stats. It " +
-        "takes no name and creates no other space: which space you are in is " +
-        "decided by the key you connect with, so this provisions the one " +
-        "`whoami` already reports and nothing else. Idempotent — calling it " +
-        "for a space that exists succeeds with `created: false`, which is " +
-        "the field that tells you which happened. Useful on first run, and " +
-        "to read `memory_count` / `session_count` for the current space. To " +
-        "get a DIFFERENT space you need a key bound to it; that is issued " +
-        "outside this server. A space is an isolation boundary — memories in " +
-        "one are not recalled from another — which makes it the right split " +
-        "for separate tenants or environments and the wrong one for grouping " +
-        "a conversation's writes, where `create_session` is what you want.",
+        "Explicitly create the space addressed by this connection before memory use. " +
+        "Existing space: `created: false`.",
       inputSchema: {
-        metadata: z
-          .string()
-          .optional()
-          .describe(
-            "Opaque labels or quota hints to store with the space. " +
-              "WRITE-ONLY — Brain stores it, and no read returns it, not " +
-              "even `list_spaces`. Keep anything you need to read again " +
-              "somewhere else.",
-          ),
+        metadata: z.string().optional().describe("Opaque write-only labels."),
       },
     },
-    async ({ metadata }) => {
+    async (backend, { metadata }) => {
       try {
         return ok(await backend.createSpace(metadata));
       } catch (err) {
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "delete_space",
     {
       annotations: {
@@ -182,32 +192,18 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Erase this workspace",
       description:
-        "Erase THIS caller's whole workspace: every memory in it, and the " +
-        "entities, statements and relations derived from them. There is no " +
-        "soft mode and nothing restores it. It takes no name and cannot " +
-        "reach another space — which space you are in is decided by the key " +
-        "you connect with, the one `whoami` reports. `confirm_space_id` is " +
-        "REQUIRED and must equal that space's id: read it with `whoami` " +
-        "immediately before calling this, and pass it through unchanged. A " +
-        "value that does not match is refused and deletes nothing, which is " +
-        "what protects a caller who believes it is somewhere else. To clear " +
-        "one conversation rather than the workspace use `delete_session`; " +
-        "to drop a single memory use `forget`.",
+        "Irreversibly erase the exact space addressed by this connection and all its data. " +
+        "Requires forget permission. Legal hold blocks deletion.",
       inputSchema: {
         confirm_space_id: z
           .string()
           .min(1)
           .describe(
-            "The `space_id` from `whoami`, repeated here as the confirmation. " +
-              "It is required with no default, because erasing a workspace " +
-              "must be something the caller stated rather than something it " +
-              "left out, and because the request itself carries no id — this " +
-              "is the only thing standing between a wrong assumption about " +
-              "which space you are in and an unrecoverable delete.",
+            "Exact `space_id` from `whoami`. A missing or mismatched ID refuses deletion.",
           ),
       },
     },
-    async ({ confirm_space_id }) => {
+    async (backend, { confirm_space_id }) => {
       try {
         // The confirmation is checked against the space the CREDENTIAL
         // resolves to, not against anything the caller supplied twice, so it
@@ -232,8 +228,8 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
         return fail(err);
       }
     },
-  );
-  server.registerTool(
+  ),
+  defineTool(
     "subscribe_events",
     {
       annotations: {
@@ -243,73 +239,49 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
       },
       title: "Drain change events",
       description:
-        "Read what has changed in this workspace since a point in the feed. " +
-        "RETURNS A BOUNDED SLICE AND CLOSES — it does not stream and does " +
-        "not stay open. Each call returns the events it collected plus " +
-        "`last_lsn`; pass `last_lsn + 1` as `from_lsn` next time, or drop the " +
-        "first event when feeding `last_lsn` back because the starting lsn is " +
-        "included. Following the feed is a loop you drive. " +
-        "An empty result is normal and means nothing happened in the window, " +
-        "not that the call failed. Use it to notice writes made by another " +
-        "client or by the extractor; use `list_memories` to see what is " +
-        "stored, which this does not report.",
+        "Drain a bounded batch of space changes, including lifecycle " +
+        "transitions and lagged ranges. Resume with unchanged `final_cursor` as " +
+        "`from_cursor`.",
       inputSchema: {
-        from_lsn: z
-          .number()
-          .int()
-          .nonnegative()
+        from_cursor: z
+          .string()
+          .min(1)
           .optional()
-          .describe(
-            "Resume AT this log sequence number — `from_lsn` includes the " +
-              "event at that lsn. Pass `last_lsn + 1` to avoid one duplicate, " +
-              "or feed back `last_lsn` and drop the first event. It also " +
-              "replays history without needing `include_history`; omitted " +
-              "starts at the live edge.",
-          ),
+          .describe("Opaque cursor. Resume after that position."),
         include_history: z
           .boolean()
           .optional()
-          .describe(
-            "Replay what is already in the log before following the live " +
-              "edge. Default false.",
-          ),
-        max_events: z
-          .number()
-          .int()
-          .min(1)
-          .max(500)
-          .optional()
-          .describe("Stop after this many events. Default 50."),
+          .describe("Replay retained history before live events."),
+        max_events: z.number().int().min(1).max(500).optional().describe("Default 50."),
         wait_ms: z
           .number()
           .int()
           .min(100)
           .max(30_000)
           .optional()
-          .describe(
-            "Give up waiting after this long and return what arrived. " +
-              "Default 5000. A quiet feed will use the whole budget, so keep " +
-              "it short unless you are deliberately waiting for something.",
-          ),
+          .describe("Default 5000. Quiet feeds wait in full."),
         sessions: z
           .array(z.number().int().nonnegative())
           .optional()
-          .describe("Only events from these sessions."),
+          .describe("Session ID filter."),
         memories: z
           .array(z.string().min(1))
           .optional()
-          .describe("Only events for these memory ids (decimal strings)."),
+          .describe("Decimal memory ID filter."),
       },
     },
-    async ({ from_lsn, include_history, max_events, wait_ms, sessions, memories }) => {
+    async (
+      backend,
+      { from_cursor, include_history, max_events, wait_ms, sessions, memories },
+    ) => {
       try {
         return ok(
           await backend.drainEvents(
             {
-              from_lsn,
+              from_cursor,
               include_history,
-              sessions: sessions?.join(","),
-              memories: memories?.join(","),
+              sessions,
+              memories,
             },
             max_events ?? 50,
             wait_ms ?? 5000,
@@ -319,5 +291,5 @@ export function registerWorkspaceTools(server: McpServer, backend: BrainBackend)
         return fail(err);
       }
     },
-  );
-}
+  ),
+];

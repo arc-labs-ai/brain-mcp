@@ -7,30 +7,61 @@
  * described the same way no matter which tool hit it.
  */
 
+import { BrainHttpError } from "@brain-db/sdk/http";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { BackendError } from "../backend/index.js";
+import { toJson } from "../backend/wire.js";
 
-/** Render a successful tool result as pretty JSON text content. */
+/**
+ * Response envelope fields that describe the request rather than the answer:
+ * the per-stage timing receipt and the streaming bookkeeping. An agent acts on
+ * none of them; `detail: "full"` keeps them.
+ */
+const ENVELOPE = new Set([
+  "receipt",
+  "server_request_id",
+  "trace_id",
+  "is_final",
+  "cumulative_count",
+]);
+
+/**
+ * How a tool call ended, as the call log records it: `ok`, or the problem
+ * code (`(none)` when the backend sent none) with its HTTP status.
+ */
+export interface Outcome {
+  status: string;
+  http?: number;
+}
+
+const OUTCOMES = new WeakMap<CallToolResult, Outcome>();
+
+/** The outcome {@link fail} or {@link refuse} recorded; `ok` for anything else. */
+export function outcomeOf(result: CallToolResult): Outcome {
+  return (
+    OUTCOMES.get(result) ?? (result.isError ? { status: "error" } : { status: "ok" })
+  );
+}
+
+/** Render a successful tool result as compact JSON, without the envelope. */
 export function ok(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const body = Object.fromEntries(
+      Object.entries(value).filter(([key]) => !ENVELOPE.has(key)),
+    );
+    return okFull(body);
+  }
+  return okFull(value);
+}
+
+/** Render a successful tool result as compact JSON, exactly as the backend sent it. */
+export function okFull(value: unknown): CallToolResult {
+  return { content: [{ type: "text", text: toJson(value) }] };
 }
 
 /**
- * A failure body, from either of the two backends brain-mcp supports.
- *
- * They do NOT share a shape, despite both serving `/v1/*`:
- *
- *   brain-edge  {"error": {"code": "...", "message": "..."}}
- *   gateway     RFC 7807 — {"type","title","status","code","detail","trace_id"}
- *
- * and they barely share a vocabulary: twelve codes against eighteen, with
- * three in common. Reading only the edge's shape left every gateway failure
- * rendered as raw JSON with an unrecognised code — on the deployment the
- * README calls the intended one.
- *
- * Parsed rather than string-matched: a substring search finds a code inside
- * an unrelated message too, and would read `"could not resolve
- * llm_credential.missing"` as the condition itself.
+ * A refusal as the SDK reports it: the problem document's registry `code`, its
+ * message, the request id to quote to an operator, and the server's
+ * `Retry-After` in whole seconds.
  */
 interface Problem {
   code: string;
@@ -41,36 +72,25 @@ interface Problem {
   retryAfter?: number;
 }
 
-function str(v: unknown): string | undefined {
-  return typeof v === "string" && v.length > 0 ? v : undefined;
-}
-
-function readProblem(node: unknown): Problem | undefined {
-  if (typeof node !== "object" || node === null) return undefined;
-  const o = node as Record<string, unknown>;
-  const code = str(o.code);
-  if (code === undefined) return undefined;
-  // `message` is the edge's field; `detail` then `title` are RFC 7807's.
-  const message = str(o.message) ?? str(o.detail) ?? str(o.title) ?? "";
-  const retry = o.retry_after;
+/** The problem an HTTP refusal carried; undefined when the body named no code. */
+function problemOf(err: BrainHttpError): Problem | undefined {
+  if (err.code === "http_error") return undefined;
   return {
-    code,
-    message,
-    traceId: str(o.trace_id) ?? str(o.request_id),
-    retryAfter: typeof retry === "number" && Number.isFinite(retry) ? retry : undefined,
+    code: err.code,
+    message: err.message,
+    traceId: err.traceId,
+    retryAfter:
+      err.retryAfterMs === undefined ? undefined : Math.ceil(err.retryAfterMs / 1000),
   };
 }
 
-function parseProblem(body: string): Problem | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null) return undefined;
-  // Wrapped (edge) first, then flat (gateway, and anything proxying in front).
-  return readProblem((parsed as { error?: unknown }).error) ?? readProblem(parsed);
+/** A failure that never reached Brain, as the HTTP status a proxy would give it. */
+function transportStatus(err: BrainHttpError): number {
+  const cause = err.cause;
+  const timedOut =
+    cause instanceof Error &&
+    (cause.name === "AbortError" || cause.name === "TimeoutError");
+  return timedOut ? 504 : 502;
 }
 
 /**
@@ -87,11 +107,22 @@ const RETRY_TEXT: Record<Retry, string> = {
   once: "maybe — retry once; if it repeats, the cause is not transient",
 };
 
+/** A space Brain does not hold, under either backend's wording. */
+const SPACE_NOT_FOUND = {
+  retry: "never" as Retry,
+  fix:
+    "this space does not exist yet. A space is created on first use when " +
+    "the key allows it, so this key may not create one. Ask the user which " +
+    "existing space to use, or to create this one, and do not retry until " +
+    "they answer.",
+};
+
 /**
  * Guidance per problem code, across BOTH backends.
  *
  * `brain-edge` (`src/error/mod.rs`) emits twelve codes; the gateway
- * (`services/gateway/src/error/api_error.rs`) emits eighteen. Only
+ * (`services/gateway/src/error/api_error.rs`) emits twenty-three, five of
+ * them for the space a key addresses. Only
  * `engine.error`, `engine.unavailable` and `llm_credential.missing` are
  * shared, so a table built from one backend leaves the other almost entirely
  * unrecognised. This is the agent-facing half of both contracts: a code added
@@ -152,9 +183,9 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
     retry: "never",
     fix:
       "this workspace has no LLM provider key configured. Brain extracts " +
-      "typed facts and generates retrieval questions on every write, both " +
-      "of which need a provider key, so it refuses the write rather than " +
-      "saving text it cannot ground. Retrying will not help, and neither " +
+      "typed facts on every write, which needs a provider key, so it " +
+      "refuses the write rather than saving text it cannot ground. " +
+      "Retrying will not help, and neither " +
       "will rephrasing: a workspace admin needs to add an OpenAI or " +
       "Anthropic key in the Arc Labs dashboard under Settings → Providers.",
   },
@@ -279,6 +310,37 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
       "the gateway gave up waiting on a downstream. A write may or may not " +
       "have landed — read before writing again.",
   },
+  "scope.space_required": {
+    retry: "never",
+    fix:
+      "this key addresses a whole namespace, so every call must name a " +
+      "space. The MCP client names it: the `X-Brain-Space` header over HTTP, " +
+      "`BRAIN_SPACE` on stdio. Ask the user which space to use and to add it " +
+      "to the client's configuration.",
+  },
+  "scope.space_forbidden": {
+    retry: "never",
+    fix:
+      "this key is bound to one space and the client named a different one " +
+      "with `X-Brain-Space` (`BRAIN_SPACE` on stdio). Ask the user to remove " +
+      "that setting or set it to the key's own space; `whoami` reports it.",
+  },
+  "scope.space_invalid": {
+    retry: "never",
+    fix:
+      "the space the client names with `X-Brain-Space` (`BRAIN_SPACE` on " +
+      "stdio) is neither a space UUID nor a valid slug: 1-63 characters of " +
+      "lowercase a-z, 0-9, `-`, `.` or `_`, starting with a letter or digit. " +
+      "Ask the user to correct it in the client's configuration.",
+  },
+  "space.not_found": SPACE_NOT_FOUND,
+  "space.limit_reached": {
+    retry: "never",
+    fix:
+      "the namespace already holds as many spaces as its plan allows, so " +
+      "this one cannot be created. Ask the user to use an existing space or " +
+      "raise the limit in the dashboard.",
+  },
   "server.error": {
     retry: "once",
     fix:
@@ -286,6 +348,79 @@ const PROBLEMS: Record<string, { retry: Retry; fix: string }> = {
       "below when reporting it.",
   },
 };
+
+const NO_WAY_HERE =
+  "No argument change makes it succeed; tell the user it cannot be done here.";
+
+/** A space operation the space does not offer: nothing to correct or retry. */
+function unavailableOnSpaces(what: string): { retry: Retry; fix: string } {
+  return {
+    retry: "never",
+    fix: `${what} is unavailable on spaces, and nothing was changed. ${NO_WAY_HERE}`,
+  };
+}
+
+/**
+ * Guidance keyed on the backend's message, for conditions Brain reports only
+ * through an argument-error code (`bad_request` on the edge,
+ * `validation.failed` or `request.malformed` on the gateway) whose message is
+ * the sole thing that names the condition. Consulted for 4xx responses only,
+ * before the per-code table. Matched on fixed lowercase phrases Brain emits;
+ * the first match wins, so a specific operation precedes the generic refusal.
+ */
+const MESSAGE_GUIDANCE: ReadonlyArray<{ phrase: string; retry: Retry; fix: string }> = [
+  {
+    phrase: "recall requires exactly one space",
+    retry: "never",
+    fix:
+      'recall reads one space at a time. Drop `scope: "namespace"` (leave ' +
+      "`scope` unset) and call `recall` again.",
+  },
+  { phrase: "space not found", ...SPACE_NOT_FOUND },
+  {
+    phrase: "space_delete is not supported on an exact space",
+    ...unavailableOnSpaces("Erasing a whole space (`delete_space`)"),
+  },
+  {
+    phrase: "session_delete is not supported on an exact space",
+    ...unavailableOnSpaces("Deleting a session (`delete_session`)"),
+  },
+  {
+    phrase: "encode_vector_direct is not supported on an exact space",
+    ...unavailableOnSpaces("Storing a caller-computed embedding (`encode_vector`)"),
+  },
+  {
+    phrase: "relation_create properties are not supported on an exact space",
+    retry: "never",
+    fix: "a space stores no relation `properties`. Call `create_relation` again without it.",
+  },
+  {
+    phrase: "entity_resolve is not supported on an exact space",
+    retry: "never",
+    fix:
+      "`resolve_entity` cannot create on a space. Resolve without " +
+      "`allow_create`, and call `create_entity` when nothing matches.",
+  },
+  {
+    phrase: "not supported on an exact space",
+    retry: "never",
+    fix:
+      "a space does not edit stored claims or entities in place. To correct " +
+      "a fact: (1) `remember` the corrected fact as one self-contained " +
+      "sentence; (2) `forget` the memory that states the wrong one (find it " +
+      "with `recall`); (3) optionally `create_statement` with `evidence` " +
+      "citing the new memory id.",
+  },
+];
+
+function fromMessage(
+  status: number,
+  problem: Problem | undefined,
+): { retry: Retry; fix: string } | undefined {
+  if (problem === undefined || status < 400 || status >= 500) return undefined;
+  const message = problem.message.toLowerCase();
+  return MESSAGE_GUIDANCE.find((g) => message.includes(g.phrase));
+}
 
 /**
  * Codes are absent on failures this client mints itself (it never reached a
@@ -329,34 +464,56 @@ function fromStatus(status: number): { retry: Retry; fix: string } {
  * quoted back to a user.
  */
 export function fail(err: unknown): CallToolResult {
-  if (!(err instanceof BackendError)) {
+  if (!(err instanceof BrainHttpError)) {
     const message = err instanceof Error ? err.message : String(err);
-    return {
-      content: [{ type: "text", text: `error: ${message}\nretry: ${RETRY_TEXT.once}` }],
-      isError: true,
-    };
+    return recorded(
+      {
+        content: [{ type: "text", text: `error: ${message}\nretry: ${RETRY_TEXT.once}` }],
+        isError: true,
+      },
+      { status: "error" },
+    );
+  }
+  if (err.status === 0 && err.code !== "transport") {
+    // Refused before sending: the call as made can never succeed.
+    return recorded(
+      {
+        content: [
+          {
+            type: "text",
+            text: `error: ${err.message}\ncode: ${err.code}\nretry: ${RETRY_TEXT.never}\nfix: correct the request rather than retrying it.`,
+          },
+        ],
+        isError: true,
+      },
+      { status: err.code },
+    );
   }
 
-  const problem = parseProblem(err.body);
+  const status = err.status === 0 ? transportStatus(err) : err.status;
+  const problem = err.status === 0 ? undefined : problemOf(err);
+  const retryAfter = problem?.retryAfter;
+  if (status === 429) return rateLimited(problem, retryAfter);
   const known = problem === undefined ? undefined : PROBLEMS[problem.code];
-  const { retry, fix } = known ?? fromStatus(err.status);
+  const { retry, fix } = fromMessage(status, problem) ?? known ?? fromStatus(status);
 
   // An unrecognised code is still worth naming: it tells whoever reads the
   // transcript that the edge grew a code this server has not been taught.
   const codeLine =
     problem === undefined
-      ? `code: (none) http ${err.status}`
+      ? `code: (none) http ${status}`
       : known === undefined
-        ? `code: ${problem.code} (unrecognised) http ${err.status}`
-        : `code: ${problem.code} http ${err.status}`;
+        ? `code: ${problem.code} (unrecognised) http ${status}`
+        : `code: ${problem.code} http ${status}`;
 
-  const detail = problem?.message || err.body.slice(0, 500) || "(no detail)";
+  // Bounded, so a huge body cannot flood the agent's context.
+  const detail = (problem?.message || err.message).slice(0, 500) || "(no detail)";
 
   // The server's own backoff hint beats our generic wording: an agent that
   // retries a 429 immediately just earns another one.
   const retryLine =
-    retry !== "never" && problem?.retryAfter !== undefined
-      ? `retry: yes — wait ${problem.retryAfter}s; the server asked for that delay specifically`
+    retry !== "never" && retryAfter !== undefined
+      ? `retry: yes — wait ${retryAfter}s; the server asked for that delay specifically`
       : `retry: ${RETRY_TEXT[retry]}`;
 
   const lines = [`error: ${detail}`, codeLine, retryLine, `fix: ${fix}`];
@@ -367,10 +524,43 @@ export function fail(err: unknown): CallToolResult {
     lines.push(`trace_id: ${problem.traceId}`);
   }
 
-  return {
-    content: [{ type: "text", text: lines.join("\n") }],
-    isError: true,
-  };
+  return recorded(
+    { content: [{ type: "text", text: lines.join("\n") }], isError: true },
+    { status: problem?.code ?? "(none)", http: status },
+  );
+}
+
+/**
+ * A refusal for request rate. The call did not run, so whatever the agent
+ * says next is said without Brain: it is told to say so to the user rather
+ * than answer as if memory had been consulted.
+ */
+function rateLimited(
+  problem: Problem | undefined,
+  retryAfter: number | undefined,
+): CallToolResult {
+  const lines = [
+    `error: ${problem?.message || "too many requests"}`,
+    `code: ${problem?.code ?? "(none)"} http 429`,
+    retryAfter === undefined
+      ? "retry: yes — after a short delay, not sooner; an early retry is refused again"
+      : `retry: yes — wait ${retryAfter}s; the server asked for that delay specifically`,
+    "memory: UNAVAILABLE — Brain refused this call for request rate, so nothing " +
+      "was read or stored.",
+    "fix: tell the user that memory was unavailable for this step and that this " +
+      "answer does not draw on what Brain knows; do not answer as if memory had " +
+      "been checked. Spread later Brain calls out.",
+  ];
+  if (problem?.traceId !== undefined) lines.push(`trace_id: ${problem.traceId}`);
+  return recorded(
+    { content: [{ type: "text", text: lines.join("\n") }], isError: true },
+    { status: problem?.code ?? "(none)", http: 429 },
+  );
+}
+
+function recorded(result: CallToolResult, outcome: Outcome): CallToolResult {
+  OUTCOMES.set(result, outcome);
+  return result;
 }
 
 /**
@@ -383,17 +573,20 @@ export function fail(err: unknown): CallToolResult {
  * told to retry is an agent in a loop.
  */
 export function refuse(problem: string, fix: string): CallToolResult {
-  return {
-    content: [
-      {
-        type: "text",
-        text: [`error: ${problem}`, `retry: ${RETRY_TEXT.never}`, `fix: ${fix}`].join(
-          "\n",
-        ),
-      },
-    ],
-    isError: true,
-  };
+  return recorded(
+    {
+      content: [
+        {
+          type: "text",
+          text: [`error: ${problem}`, `retry: ${RETRY_TEXT.never}`, `fix: ${fix}`].join(
+            "\n",
+          ),
+        },
+      ],
+      isError: true,
+    },
+    { status: "refused" },
+  );
 }
 
 /** Every code {@link fail} renders specific guidance for. Exported for tests. */

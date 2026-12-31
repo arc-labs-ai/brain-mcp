@@ -83,6 +83,7 @@ const STATEMENT = {
   subject: "11111111-1111-1111-1111-111111111111",
   predicate: "acme:prefers",
   object: { kind: "value", value: { type: "text", value: "dark roast" } },
+  evidence: ["42"],
 };
 
 async function call(name: string, args: Record<string, unknown>) {

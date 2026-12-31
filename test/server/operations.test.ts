@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
 import { buildServer } from "../../src/server/index.js";
+import { edgeResponse } from "../backend/edge-bodies.js";
 
 /** Flipped per-test to make the same backend succeed or fail. */
 let mode: "ok" | "fail" = "ok";
@@ -26,18 +27,43 @@ let server: Server;
 let baseUrl: string;
 
 beforeAll(async () => {
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (mode === "fail") {
       res.statusCode = 500;
       res.end(JSON.stringify({ error: "backend exploded" }));
       return;
     }
+    if ((req.url ?? "").split("?")[0] === "/v1/schema" && req.method !== "PUT") {
+      const response = { namespace: "acme", schema_version: 1 };
+      res.end(
+        JSON.stringify(
+          req.method === "POST"
+            ? { ...response, validation_errors: [] }
+            : {
+                ...response,
+                schema_document: "namespace acme",
+                uploaded_at_unix_nanos: 1,
+              },
+        ),
+      );
+      return;
+    }
+    if ((req.url ?? "").split("?")[0] === "/v1/schemas") {
+      res.end(JSON.stringify({ namespace: "acme", items: [], total: 0 }));
+      return;
+    }
+    const answer = edgeResponse(req.method ?? "GET", (req.url ?? "").split("?")[0] ?? "");
+    if (answer !== undefined) {
+      res.end(JSON.stringify(answer));
+      return;
+    }
     res.end(
       JSON.stringify({
         ok: true,
         memory_id: "42",
-        answer_kind: "none",
+        shape: "passages",
+        evidence_complete: true,
         memories: [],
         // `delete_space` confirms against whoami's space_id before deleting.
         space_id: "space-under-test",
@@ -80,11 +106,14 @@ const KEY_ENV = "BRAIN_MCP_TEST_PROVIDER_KEY";
 process.env[KEY_ENV] = "sk-test-not-a-real-key";
 
 const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
-  ["remember", { content: "Ada likes dark roast" }],
+  ["remember", { content: "Ada likes dark roast", subject: "test-user" }],
   ["recall", { query: "what does Ada like?" }],
   ["forget", { memory_id: "m-1" }],
   ["list_memories", {}],
+  ["list_speakers", {}],
+  ["memory_feedback", { items: [{ memory_id: "42", verdict: "used" }] }],
   ["inspect_memory", { memory_id: "m-1" }],
+  ["memory_lifecycle", { memory_id: "42", action: "restore" }],
   ["plan", { start: "here", goal: "there" }],
   ["reason", { observation: "the invoice bounced" }],
   ["link", { source: "m-1", target: "m-2", kind: "caused" }],
@@ -120,6 +149,7 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
       subject: "e-1",
       predicate: "prefers",
       object: { kind: "value", value: { type: "text", value: "dark roast" } },
+      evidence: ["42"],
     },
   ],
   [
@@ -159,6 +189,7 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
   ["list_sessions", {}],
   ["delete_session", { session_id: 7 }],
   ["list_spaces", {}],
+  ["space_state", { space: "01a26943-6082-7f03-a038-8c6799bae39b" }],
   ["delete_space", { confirm_space_id: "space-under-test" }],
   ["verify_llm_credential", {}],
   ["create_space", {}],
@@ -175,7 +206,6 @@ const CALLS: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
   ["delete_llm_credential", {}],
   // The key tools read KEY_ENV out of the process; see the note on it.
   ["put_llm_credential", { provider: "openai", model: "m", api_key_env: KEY_ENV }],
-  ["test_llm_credential", { provider: "openai", model: "m", api_key_env: KEY_ENV }],
 ];
 
 describe("brain-mcp every operation", () => {

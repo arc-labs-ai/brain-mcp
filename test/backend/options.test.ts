@@ -22,6 +22,8 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrainBackend } from "../../src/backend/index.js";
 import type { Config } from "../../src/config/index.js";
+import { schemaTools } from "../../src/server/tools/schema.js";
+import { edgeResponse } from "./edge-bodies.js";
 
 const urls: string[] = [];
 const bodies: string[] = [];
@@ -36,6 +38,29 @@ beforeAll(async () => {
     req.on("end", () => {
       bodies.push(Buffer.concat(chunks).toString("utf8"));
       res.setHeader("content-type", "application/json");
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const answer = edgeResponse(req.method ?? "GET", url.pathname);
+      if (answer !== undefined) {
+        res.end(JSON.stringify(answer));
+        return;
+      }
+      if (url.pathname === "/v1/schema") {
+        const response = { namespace: "acme", schema_version: 3 };
+        res.end(
+          JSON.stringify(
+            req.method === "POST"
+              ? { ...response, validation_errors: [] }
+              : url.searchParams.get("namespace") === "foreign"
+                ? { ...response, schema_document: "namespace acme" }
+                : {
+                    ...response,
+                    schema_document: "namespace acme",
+                    uploaded_at_unix_nanos: 1,
+                  },
+          ),
+        );
+        return;
+      }
       res.end(JSON.stringify({ ok: true }));
     });
   });
@@ -68,15 +93,20 @@ function body(): Record<string, unknown> {
 }
 
 describe("options reach the wire — bodies", () => {
-  it("remember carries session and event time", async () => {
+  it("remember carries session, creator and creation time", async () => {
     await backend().remember("x", {
+      subject: "test-user",
       session: 4,
-      occurred_at_unix_nanos: 1_700_000_000_000,
+      creator: "Ada",
+      created_at: 1_700_000_000_000,
     });
-    expect(body()).toMatchObject({
+    expect(body()).toEqual({
       text: "x",
-      session: 4,
-      occurred_at_unix_nanos: 1_700_000_000_000,
+      session: "4",
+      source_context: {
+        creator: "Ada",
+        created_at: { value: { instant: "1700000000000" }, precision: "nanos" },
+      },
     });
   });
 
@@ -84,15 +114,13 @@ describe("options reach the wire — bodies", () => {
     await backend().recall("q", {
       max_results: 5,
       subject: "s-1",
-      scope: "namespace",
       include_graph: true,
       include_trace: true,
     });
-    expect(body()).toMatchObject({
+    expect(body()).toEqual({
       query: "q",
       max_results: 5,
       subject: "s-1",
-      scope: "namespace",
       include_graph: true,
       include_trace: true,
     });
@@ -200,37 +228,46 @@ describe("options reach the wire — bodies", () => {
       fusion: { k: 20, semantic_weight: 2 },
     };
     const b = backend();
+    // Session ids are decimal strings on the wire.
+    const wire = { text: "why", ...opts, sessions: ["1", "2"] };
     await b.explainQuery("why", opts);
-    expect(body()).toMatchObject({ text: "why", ...opts });
+    expect(body()).toMatchObject(wire);
     await b.traceQuery("why", opts);
-    expect(body()).toMatchObject({ text: "why", ...opts });
+    expect(body()).toMatchObject(wire);
   });
 
-  it("upload_schema carries dry_run, allow_breaking and scope", async () => {
+  it("upload_schema carries dry_run and scope", async () => {
     await backend().uploadSchema("namespace acme", {
       dry_run: true,
-      allow_breaking: true,
       scope: "space",
     });
-    expect(body()).toMatchObject({
+    expect(body()).toEqual({
       schema_document: "namespace acme",
       dry_run: true,
-      allow_breaking: true,
       scope: "space",
     });
+  });
+
+  it("upload_schema refuses a foreign argument", () => {
+    const tool = schemaTools.find(({ name }) => name === "upload_schema");
+    const input = { schema_document: "namespace acme" };
+    expect(tool?.inputSchema.safeParse(input).success).toBe(true);
+    expect(tool?.inputSchema.safeParse({ ...input, allow_breaking: true }).success).toBe(
+      false,
+    );
   });
 
   it("materialize carries the session filter", async () => {
     await backend().materialiseDirectives({ sessions: [7], top_k: 3 });
-    expect(body()).toMatchObject({ sessions: [7], top_k: 3 });
+    expect(body()).toMatchObject({ sessions: ["7"], top_k: 3 });
   });
 });
 
 describe("options reach the wire — query strings", () => {
-  it("list_memories carries dir and include_tombstoned", async () => {
-    await backend().listMemories({ limit: 10, dir: "asc", include_tombstoned: true });
+  it("list_memories carries dir and state", async () => {
+    await backend().listMemories({ limit: 10, dir: "asc", state: "forgotten" });
     expect(query().get("dir")).toBe("asc");
-    expect(query().get("include_tombstoned")).toBe("true");
+    expect(query().get("state")).toBe("forgotten");
   });
 
   it("list_entities sends the type under `type_id`", async () => {
@@ -324,6 +361,12 @@ describe("options reach the wire — query strings", () => {
     const q = query();
     expect(q.get("namespace")).toBe("acme");
     expect(q.get("version")).toBe("3");
+  });
+
+  it("get_schema refuses a response missing its upload timestamp", async () => {
+    await expect(backend().getSchema({ namespace: "foreign" })).rejects.toThrow(
+      "uploaded_at_unix_nanos",
+    );
   });
 
   it("drop_schema_type carries force and scope", async () => {

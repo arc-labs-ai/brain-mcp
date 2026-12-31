@@ -35,11 +35,7 @@ async function connectedClientWithBackend(backend: BrainBackend): Promise<Client
 describe("brain-mcp server", () => {
   /**
    * `serverInfo.version` is what a client reports as the server it is talking
-   * to, and it is hand-written in src/server/index.ts because the published
-   * layout puts package.json outside dist/. It silently drifted once already:
-   * 0.1.1 shipped announcing 0.1.0. release-please stamps it through the
-   * `x-release-please-version` annotation; this fails if that ever stops
-   * happening, rather than leaving a client to believe the wrong version.
+   * to. It is read from package.json, so it is the version that shipped.
    */
   it("announces the version in package.json", async () => {
     const pkg = JSON.parse(
@@ -93,11 +89,15 @@ describe("brain-mcp server", () => {
         "list_extractors",
         "list_memories",
         "list_schema_versions",
+        "list_speakers",
         "list_sessions",
         "list_spaces",
         "list_statements",
+        "space_state",
         "llm_credential_status",
         "materialize_directives",
+        "memory_feedback",
+        "memory_lifecycle",
         "merge_entities",
         "plan",
         "put_llm_credential",
@@ -112,7 +112,6 @@ describe("brain-mcp server", () => {
         "subscribe_events",
         "supersede_relation",
         "supersede_statement",
-        "test_llm_credential",
         "trace_query",
         "traverse_entity",
         "unlink",
@@ -199,11 +198,7 @@ describe("brain-mcp server", () => {
 
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
-    for (const gated of [
-      "put_llm_credential",
-      "test_llm_credential",
-      "delete_llm_credential",
-    ]) {
+    for (const gated of ["put_llm_credential", "delete_llm_credential"]) {
       expect(names.has(gated), `${gated} must be stdio-only`).toBe(false);
     }
     // The gate is on the key tools, not on the surface as a whole.
@@ -298,9 +293,6 @@ describe("brain-mcp server", () => {
             ? "relation_types"
             : "predicate";
       expect(schema.properties?.[field]?.description).toContain("namespace:name");
-      expect(schema.properties?.[field]?.description).toContain(
-        "A bare name is rejected",
-      );
     }
 
     const renameSchema = byName.get("rename_entity")?.inputSchema as {
@@ -312,7 +304,7 @@ describe("brain-mcp server", () => {
 
   it("normalizes uppercase memory edge kinds before calling the backend", async () => {
     const link = vi.fn().mockResolvedValue({ linked: true });
-    const backend = { link } as unknown as BrainBackend;
+    const backend = { link, nameClient: vi.fn() } as unknown as BrainBackend;
     const client = await connectedClientWithBackend(backend);
 
     const response = await client.callTool({

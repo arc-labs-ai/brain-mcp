@@ -12,6 +12,10 @@
  * the client owns the process — so the credential comes from the environment.
  *
  * The rule, in one line: the credential comes from the transport.
+ *
+ * The space and subject follow the same rule. Over HTTP each request names
+ * its own with `X-Brain-Space` / `X-Brain-Subject`; on stdio they come from
+ * `BRAIN_SPACE` / `BRAIN_SUBJECT`, which the HTTP path never reads.
  */
 
 /**
@@ -35,6 +39,10 @@ export const DEFAULT_BACKEND_URL = "https://api.stg.arc-labs.ai";
 /** A fatal misconfiguration surfaced at startup rather than per request. */
 export class ConfigError extends Error {}
 
+/** Levels of the per-call log, lowest first. */
+export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
 export interface Config {
   /** Base URL of the Brain REST backend — the hosted gateway, or
    *  `http://localhost:8080` for a self-hosted brain-edge. No trailing slash.
@@ -48,12 +56,22 @@ export interface Config {
    *  single worst failure this design exists to prevent, because it looks
    *  exactly like success. */
   apiKey?: string;
+  /** The space every stdio request addresses, from `BRAIN_SPACE`: a slug or
+   *  a space UUID. Required by a namespace-scoped key; a space-scoped key may
+   *  leave it unset. Undefined in HTTP mode. */
+  space?: string;
+  /** The end user stdio writes are filed under, from `BRAIN_SUBJECT`. At most
+   *  256 bytes. Undefined in HTTP mode. */
+  subject?: string;
   /** Port the Streamable HTTP transport listens on. */
   port: number;
   /** Host/interface to bind. */
   host: string;
   /** Per-request timeout to the backend, milliseconds. */
   requestTimeoutMs: number;
+  /** Lowest level the per-call log writes, from `BRAIN_MCP_LOG_LEVEL`
+   *  (`debug`, `info`, `warn`, `error`; default `info`). */
+  logLevel: LogLevel;
 }
 
 function required(name: string): string {
@@ -67,6 +85,25 @@ function required(name: string): string {
 function optional(name: string, fallback: string): string {
   const v = process.env[name];
   return v === undefined || v.trim() === "" ? fallback : v.trim();
+}
+
+function optionalUnset(name: string): string | undefined {
+  const v = process.env[name];
+  return v === undefined || v.trim() === "" ? undefined : v.trim();
+}
+
+/** Brain refuses a subject over 256 bytes rather than truncating it. */
+export const SUBJECT_MAX_BYTES = 256;
+
+function subjectFromEnv(): string | undefined {
+  const subject = optionalUnset("BRAIN_SUBJECT");
+  if (
+    subject !== undefined &&
+    new TextEncoder().encode(subject).length > SUBJECT_MAX_BYTES
+  ) {
+    throw new ConfigError(`BRAIN_SUBJECT must be at most ${SUBJECT_MAX_BYTES} bytes`);
+  }
+  return subject;
 }
 
 function stripTrailingSlash(url: string): string {
@@ -95,6 +132,13 @@ export function loadConfig(stdio = false): Config {
     );
   }
 
+  const logLevel = optional("BRAIN_MCP_LOG_LEVEL", "info").toLowerCase();
+  if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
+    throw new ConfigError(
+      `BRAIN_MCP_LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}, got ${logLevel}`,
+    );
+  }
+
   rejectOAuth();
 
   return {
@@ -104,9 +148,12 @@ export function loadConfig(stdio = false): Config {
     // stdio: the client owns the process and holds the key, so the env is the
     // only place it can come from. HTTP: every request brings its own.
     apiKey: stdio ? required("BRAIN_MCP_API_KEY") : undefined,
+    space: stdio ? optionalUnset("BRAIN_SPACE") : undefined,
+    subject: stdio ? subjectFromEnv() : undefined,
     port,
     host: optional("BRAIN_MCP_HOST", "0.0.0.0"),
     requestTimeoutMs,
+    logLevel: logLevel as LogLevel,
   };
 }
 
