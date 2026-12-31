@@ -50,9 +50,11 @@ export type AdmissionDiagnosticKind =
   | "time_year_from_reference"
   | "ungrounded_value"
   | "replaced_value_denied"
-  | "unresolved_reference"
+  | "agent_designation_ignored"
   | "time_invalid_recurrence"
-  | "time_recurring_point";
+  | "time_recurring_point"
+  | "same_as_malformed"
+  | "same_as_no_entity";
 
 export type AdmissionDispositionDto =
   | { admitted: AssertionIdDto }
@@ -71,7 +73,8 @@ export type AdmissionReason =
   | "stale_reference"
   | "invalid_link"
   | "invalid_time_anchor"
-  | "invalid_quantity_reference";
+  | "invalid_quantity_reference"
+  | "self_relation";
 
 export type AdmitFailure = "deferred" | "deadline" | "stale_attempt" | "owner_refused";
 
@@ -96,6 +99,8 @@ export type AgentKindDto = "person" | "agent" | "service" | "tool" | "device";
 export type AnchorOffsetView = { exact: string } | { at_most: string };
 
 export type AnchorRelation = "before" | "after" | "during" | "starts" | "ends" | "until";
+
+export type AnchorTimePointDto = { instant: string } | { civil: CivilDateTimeDto };
 
 export type AssertionFallbackDto =
   | "declared"
@@ -171,6 +176,8 @@ export interface AssertionTimeAnchorDto {
   relation: AnchorRelation;
   offset: AnchorOffsetView | null;
 }
+
+export type AssertionTimeAxisDto = "occurred" | "valid" | "recorded";
 
 export type AssertionTimeBoundDto =
   | { known: TimePointDto }
@@ -248,6 +255,13 @@ export interface CapabilitiesDto {
 
 export type Citation = { span: Span } | "creator" | "primary_audience" | "inferred";
 
+export interface CitedAssertionTimeDto {
+  assertion_id: AssertionIdDto;
+  citation: Span;
+  time: ProjectedAssertionTimeDto;
+  recorded_at_unix_nanos: number;
+}
+
 export interface CivilDateTimeDto {
   year: number;
   month: number;
@@ -276,7 +290,8 @@ export type ComposeFailure =
   | "provider"
   | "unavailable"
   | "invalid_output"
-  | "limit_exceeded";
+  | "limit_exceeded"
+  | "declined";
 
 export type ComposeReason =
   | "quote_not_found"
@@ -305,6 +320,7 @@ export type ComposeReceiptDto =
         used: ReceiptRowsOfInt;
         unused: ReceiptRowsOfInt;
         outcomes: ReceiptRowsOfComposeReceiptRowView;
+        opened: ReceiptRowsOfOpenedRoleView;
       };
     };
 
@@ -316,6 +332,7 @@ export interface ComposeReceiptRowView {
 export interface ComposeRefusal {
   reason: ComposeReason;
   path: string;
+  detail: RefusalDetail | null;
 }
 
 export type CountDto = { exactness: "exact"; value: number } | { exactness: "unindexed" };
@@ -365,6 +382,8 @@ export interface DerivationReceiptDto {
   admit: AdmitReceiptDto;
 }
 
+export type DesignationFailure = "uncited";
+
 export interface DetectedSpanView {
   id: number;
   label: number;
@@ -398,7 +417,7 @@ export type DropReasonDto =
 
 export type EdgeDirectionWire = "Outgoing" | "Incoming";
 
-export type EdgeEndKindDto = "memory" | "entity" | "unknown";
+export type EdgeEndKindDto = "memory" | "entity";
 
 export interface EdgeEventDto {
   from_kind: EdgeEndKindDto;
@@ -413,7 +432,7 @@ export interface EdgeEventDto {
   origin: EdgeOriginDto;
 }
 
-export type EdgeOriginDto = "explicit" | "auto_derived" | "unknown";
+export type EdgeOriginDto = "explicit" | "auto_derived";
 
 export type EmptyReasonDto = "no_cell" | "no_current_claim" | "not_in_force";
 
@@ -563,7 +582,15 @@ export type GenericRelationSlot =
   | "destination"
   | "location"
   | "origin"
-  | "qualifier";
+  | "qualifier"
+  | "subject"
+  | "content"
+  | "about"
+  | "time"
+  | "reason"
+  | "manner"
+  | "condition"
+  | "quantity";
 
 export type GraphEdgeDto = {
   from_id: string;
@@ -699,6 +726,7 @@ export type InspectComposeReceiptDto =
         used: InspectPageDtoOfInt;
         unused: InspectPageDtoOfInt;
         outcomes: InspectPageDtoOfComposeReceiptRowView;
+        opened: ReceiptRowsOfOpenedRoleView;
       };
     };
 
@@ -803,8 +831,9 @@ export interface InspectRelationDto {
   subject: string;
   predicate: string;
   object: string;
-  valid_from: number;
+  valid_from: number | null;
   valid_to: number | null;
+  assertion_times: CitedAssertionTimeDto[];
   state: InspectRelationStateWire;
   polarity: Polarity;
 }
@@ -868,8 +897,9 @@ export interface InspectStatementDto {
   kind: string;
   confidence: number;
   state: ClaimStateDto;
-  valid_from: number;
+  valid_from: number | null;
   valid_to: number | null;
+  assertion_times: CitedAssertionTimeDto[];
   superseded_by: string | null;
   templated_questions: string[];
 }
@@ -878,6 +908,8 @@ export interface InspectTextRangeWire {
   start: number;
   end: number;
 }
+
+export type IvfCacheTemperatureDto = "unobserved" | "cold" | "mixed" | "warm";
 
 export type KnownBytesDto =
   | { state: "exact"; value: StoreClassBytesDto }
@@ -899,6 +931,8 @@ export interface LaneScoreDto {
   retriever: RetrieverNameDto;
   score: number;
 }
+
+export type LinkFailure = "no_window_fact" | "no_prior_fact";
 
 export type LinkKind =
   | "corrects"
@@ -1400,10 +1434,21 @@ export interface MultihopRecallTraceDto {
   hydration?: RecallTraceSectionDtoOfRecallTraceHydrationDto;
 }
 
+export interface OpenedRoleView {
+  ordinal: number;
+  path: string;
+  slot: StructuralSlot;
+  label: ReferenceLabelView;
+  key: ReferentKey | null;
+  words: string | null;
+  cause: PlacementFailure;
+}
+
 export interface OpenRelationLabelDto {
   text: string;
   definition: string;
   role: RelationRole | null;
+  source_role: RelationRole | null;
   predicate_id: number | null;
 }
 
@@ -1418,6 +1463,13 @@ export interface PermissionsDto {
   can_admin: boolean;
   can_resolve: boolean;
 }
+
+export type PlacementFailure =
+  | "no_agent"
+  | "no_identity"
+  | "contradicted"
+  | "no_referent"
+  | "no_members";
 
 /** Answers POST /v1/plan. */
 export interface PlanResponseDto {
@@ -1461,6 +1513,24 @@ export type PremiseUnknownDto =
   | "extraction_failed"
   | "read_fault"
   | "other_holder";
+
+export type ProjectedAssertionTimeAnchorDto =
+  | { type: "absolute" }
+  | { type: "source_created"; at: AnchorTimePointDto | null }
+  | { type: "source_recorded"; at: AnchorTimePointDto | null }
+  | { type: "assertion"; ordinal: number; relation: AnchorRelation };
+
+export type ProjectedAssertionTimeDto =
+  | { state: "unknown"; axis: AssertionTimeAxisDto }
+  | {
+      state: "stated";
+      axis: AssertionTimeAxisDto;
+      start: AssertionTimeBoundDto;
+      end: AssertionTimeBoundDto;
+      precision: TimePrecisionDto;
+      approximate: boolean;
+      anchor: ProjectedAssertionTimeAnchorDto;
+    };
 
 export type ProjectorDropCauseDto =
   | "not_memory_backed"
@@ -1549,7 +1619,8 @@ export type ReadStrategyDto =
   | "codes_then_rescore"
   | "resident_hnsw"
   | "shared_hnsw"
-  | "mixed";
+  | "mixed"
+  | "disk_ivf";
 
 /** Answers POST /v1/reason. */
 export interface ReasonResponseDto {
@@ -1558,10 +1629,49 @@ export interface ReasonResponseDto {
   trace?: string;
 }
 
+export interface RecallAssertionPathEdgeDto {
+  relation_id: string;
+  from_role: RelationRole;
+  to_role: RelationRole;
+  time: ProjectedAssertionTimeDto;
+}
+
 export interface RecallCellDto {
   subject: string;
   predicate: string;
 }
+
+export type RecallCheckedAnswerDto =
+  | { state: "value"; row: RecallCheckedRowDto }
+  | { state: "list"; rows: RecallCheckedRowDto[] }
+  | { state: "count"; count: string; sources: string[] }
+  | { state: "absent" }
+  | { state: "ambiguous" }
+  | { state: "incomplete"; reason: RecallCheckedStopDto };
+
+export interface RecallCheckedRowDto {
+  value: RecallCheckedValueDto;
+  sources: string[];
+}
+
+export type RecallCheckedStopDto =
+  | "unbound"
+  | "binding_budget"
+  | "unavailable"
+  | "deadline"
+  | "row_budget"
+  | "work_budget"
+  | "frontier_budget"
+  | "page_budget"
+  | "source_unavailable"
+  | "unsupported_projection"
+  | "premise_unproven"
+  | "execution";
+
+export type RecallCheckedValueDto =
+  | { type: "claim"; value: RecallClaimValueDto }
+  | { type: "boolean"; value: boolean }
+  | { type: "statement"; value: StatementObjectDto };
 
 export type RecallClaimCurrencyDto = "current" | "ended" | "superseded" | "contested";
 
@@ -1643,6 +1753,7 @@ export interface RecallHitClaimDto {
   modality: Modality;
   kind: RecallClaimKindDto;
   event_at_unix_nanos: number | null;
+  assertion_times: CitedAssertionTimeDto[];
   currency: RecallClaimCurrencyDto;
   sources: RecallClaimSourcesDto;
 }
@@ -1675,13 +1786,17 @@ export interface RecallPathDto {
 }
 
 export interface RecallPathEdgeDto {
-  statement: string;
+  evidence: RecallPathEdgeEvidenceDto;
   relation: RecallClaimRelationDto;
   direction: RecallPathDirectionDto;
   from: RecallEntityRefDto;
   to: RecallClaimValueDto;
   memories: RecallPathMemoryDto[];
 }
+
+export type RecallPathEdgeEvidenceDto =
+  | { type: "claim"; statement_id: string }
+  | ({ type: "assertion_relation" } & RecallAssertionPathEdgeDto);
 
 export interface RecallPathMemoryDto {
   memory_id: string;
@@ -1740,6 +1855,7 @@ export interface RecallResponseDto {
   claims: RecallClaimDto[];
   sets: RecallSetDto[];
   paths: RecallPathDto[];
+  checked_answer: RecallCheckedAnswerDto | null;
   claims_next_cursor?: string;
   is_final: boolean;
   cumulative_count: number;
@@ -1868,6 +1984,22 @@ export interface RecallTraceDiagnosticsDto {
   multihop?: MultihopRecallTraceDto;
   relevance?: RecallTraceRelevanceDto;
   omitted_evidence: RecallTraceEvidencePartDto[];
+}
+
+export interface RecallTraceDiskIvfDto {
+  planned_lists: number;
+  lists_read: number;
+  chunks_opened: number;
+  chunks_erased: number;
+  codes_scored: number;
+  rows_opened: number;
+  rows_reranked: number;
+  bytes_read: number;
+  cache_hits: number;
+  cache_temperature: IvfCacheTemperatureDto;
+  io_wait_us: number;
+  hop_us: number;
+  complete: boolean;
 }
 
 export interface RecallTraceDispositionDto {
@@ -2235,6 +2367,7 @@ export interface RecallTraceSpaceReadDto {
   hits: number;
   latency_micros: number;
   planned: RecallTraceVectorPlanDto | null;
+  disk_ivf?: RecallTraceDiskIvfDto;
 }
 
 export interface RecallTraceSpaceTipDto {
@@ -2351,6 +2484,12 @@ export interface ReceiptRowsOfInt {
   returned: number;
 }
 
+export interface ReceiptRowsOfOpenedRoleView {
+  rows: OpenedRoleView[];
+  total: number;
+  returned: number;
+}
+
 export interface ReceiptRowsOfSlotDowngradeView {
   rows: SlotDowngradeView[];
   total: number;
@@ -2375,7 +2514,20 @@ export type ReferenceResolutionView =
   | { basis: "declared"; agent: DeclaredAgentView }
   | { basis: "composer" }
   | { basis: "identity"; rule: IdentityRuleView }
-  | { basis: "unresolved" };
+  | { basis: "generic" };
+
+export type ReferentKey = "name" | "description";
+
+export type RefusalDetail =
+  | {
+      kind: "role";
+      relation: string | null;
+      slot: StructuralSlot;
+      label: ReferenceLabelView;
+      words: string | null;
+      cause: DesignationFailure;
+    }
+  | { kind: "link"; relation: string | null; cause: LinkFailure };
 
 /** Answers GET /v1/relations/{id}. */
 export interface RelationDetailDto extends RelationIdentityDto {
@@ -2394,6 +2546,7 @@ export interface RelationDetailDto extends RelationIdentityDto {
 export interface RelationEvidenceDto {
   count: number;
   sources: RelationSourceDto[];
+  assertion_times: CitedAssertionTimeDto[];
 }
 
 export interface RelationIdentityDto {
@@ -2671,6 +2824,7 @@ export interface SpaceStatusDto {
   accepted_write_lsn: string;
   settled_through_lsn: string;
   settled: boolean;
+  quiescent: boolean;
   embedding_pending: number;
   extraction_pending: number;
   entity_resolution_pending: number;
@@ -2678,9 +2832,15 @@ export interface SpaceStatusDto {
   lexical_publication_pending: number;
   statement_vectors_queued: number;
   statement_vectors_in_flight: number;
+  links_pending: number;
   auto_edges_pending: number;
   temporal_edges_pending: number;
+  consolidation_pending: number;
   failed_writes: number;
+  open_references: number;
+  ambiguous_references: number;
+  unkeyed_references: number;
+  refused_facts: number;
   first_failure: SpaceStatusFailureDto | null;
   latest_failure: SpaceStatusFailureDto | null;
   schema_rederivation: SchemaRederivationStatusDto;
@@ -2775,10 +2935,11 @@ export interface StatementDetailDto {
   evidence: string[];
   confidence: number;
   state: string;
-  event_at_unix_nanos: number;
+  event_at_unix_nanos: number | null;
   event_time: string | null;
-  valid_from_unix_nanos: number;
-  valid_to_unix_nanos: number;
+  valid_from_unix_nanos: number | null;
+  valid_to_unix_nanos: number | null;
+  assertion_times: CitedAssertionTimeDto[];
   tombstoned: boolean;
   version: number;
   superseded_by?: string;
@@ -3004,7 +3165,7 @@ export interface UnmergeEntityResponseDto {
   restored_entity_id: string;
 }
 
-export type VectorPathDto = "exact" | "ann" | "exact_bounded";
+export type VectorPathDto = "exact" | "ann" | "exact_bounded" | "ivf";
 
 export type VectorRegimeDto =
   | "unfiltered"
@@ -3013,7 +3174,14 @@ export type VectorRegimeDto =
   | "match_aware"
   | "deepened";
 
-export type WantWire = "Singular" | "Set" | "Scalar" | "Passages";
+export type WantWire =
+  | "Singular"
+  | "Set"
+  | "Scalar"
+  | "Passages"
+  | "Checked"
+  | "CheckedList"
+  | "CheckedCount";
 
 /** Answers GET /v1/whoami. */
 export interface WhoamiDto {
