@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.4](https://github.com/arc-labs-ai/brain-mcp/compare/v0.4.3...v0.4.4) (2026-12-31)
+
+
+### Fixes
+
+* track brain-db-sdk 0.4.6 and the current brain-edge contract ([771a88e](https://github.com/arc-labs-ai/brain-mcp/commit/771a88e497b6874c14d5123e52e9963ff6810350))
+* track brain-db-sdk 0.4.6 and the current brain-edge contract ([f0d730c](https://github.com/arc-labs-ai/brain-mcp/commit/f0d730cdc57a4f42562596f9f2a0ffe6ba3e2703))
+
+
+### Chores
+
+* release 0.4.4 ([f059cc9](https://github.com/arc-labs-ai/brain-mcp/commit/f059cc9460835d72f4640a76d2f5c787c997ffe0))
+
 ## [0.4.3](https://github.com/arc-labs-ai/brain-mcp/compare/v0.4.2...v0.4.3) (2026-11-20)
 
 
