@@ -310,7 +310,7 @@ function flattensToObject(contract, union) {
   const serde = union.serde ?? {};
   return union.variants.every((variant) => {
     if (variant.payload !== undefined) {
-      return serde.tag === undefined && contract.dtos[variant.payload] !== undefined;
+      return contract.dtos[variant.payload] !== undefined;
     }
     return (variant.fields ?? []).length > 0 || serde.tag !== undefined;
   });
@@ -374,7 +374,8 @@ function renderDto(contract, name, doc) {
 /**
  * One variant's JSON, by serde's three taggings:
  *
- *   internal (`tag`)  unit `{ tag: "x" }`, struct `{ tag: "x"; ...fields }`
+ *   internal (`tag`)  unit `{ tag: "x" }`, struct `{ tag: "x"; ...fields }`,
+ *                     newtype over a struct `{ tag: "x" } & Payload`
  *   external          unit `"x"`, newtype `{ x: Payload }`, struct `{ x: { ...fields } }`
  *   untagged          unit `null`, newtype `Payload`, struct `{ ...fields }`
  */
@@ -399,12 +400,16 @@ function variantType(contract, name, serde, rename, variant) {
     return fields.length === 0 ? "null" : members;
   }
   if (serde.tag !== undefined) {
+    const tagMember = { head: key(serde.tag), type: JSON.stringify(wireName) };
     if (payload !== undefined) {
-      throw new UnmappableContractError(
-        `${where}: an internally tagged newtype variant merges its payload's keys with the tag, which this generator does not spell.`,
-      );
+      if (contract.dtos[variant.payload] === undefined) {
+        throw new UnmappableContractError(
+          `${where}: an internally tagged newtype variant merges its payload's keys with the tag, so its payload must be a struct; \`${variant.payload}\` is not one.`,
+        );
+      }
+      return `${inlineType([tagMember])} & ${payload}`;
     }
-    return [{ head: key(serde.tag), type: JSON.stringify(wireName) }, ...members];
+    return [tagMember, ...members];
   }
   if (payload !== undefined) return [{ head: key(wireName), type: payload }];
   if (fields.length === 0) return JSON.stringify(wireName);
@@ -435,9 +440,13 @@ function renderEnum(contract, name, doc) {
     );
   }
 
-  const variants = union.variants.map((variant) =>
-    variantType(contract, name, serde, rename, variant),
-  );
+  const variants = union.variants
+    .map((variant) => variantType(contract, name, serde, rename, variant))
+    .map((variant, _, all) =>
+      all.length > 1 && typeof variant === "string" && variant.includes(" & ")
+        ? `(${variant})`
+        : variant,
+    );
   const inline = `export type ${tsName} = ${variants.map(inlineType).join(" | ")};`;
   if (inline.length <= LINE_WIDTH) return [...docComment(doc), inline];
   const last = variants.length - 1;

@@ -205,7 +205,30 @@ describe("tagged unions", () => {
     );
   });
 
-  it("refuses an internally tagged newtype variant, whose keys it would have to merge", () => {
+  it("spells an internally tagged newtype over a struct as the tag merged with its fields", () => {
+    const emitted = generateResponseTypes(
+      contractOf(
+        {
+          ThingDto: { fields: [{ name: "o", serde: {}, shape: "ObjectDto" }] },
+          EntityDto: { fields: [{ name: "id", serde: {}, shape: "string" }] },
+        },
+        {
+          ObjectDto: {
+            serde: { tag: "kind", rename_all: "snake_case" },
+            variants: [
+              { name: "Claim", fields: [{ name: "n", serde: {}, shape: "string" }] },
+              { name: "Entity", payload: "EntityDto" },
+            ],
+          },
+        },
+      ),
+    );
+    expect(emitted).toContain(
+      'export type ObjectDto = { kind: "claim"; n: string } | ({ kind: "entity" } & EntityDto);',
+    );
+  });
+
+  it("refuses an internally tagged newtype variant over a non-struct, whose keys it cannot merge", () => {
     expect(() =>
       generateResponseTypes(
         contractOf(

@@ -1,6 +1,6 @@
 {
   "source": "../brain-sdk/contract/http-routes.json",
-  "source_sha256": "d5064a24e64dc814e1b2053ead592d3eeea4e0354460e929b2d8da13145b8a4b",
+  "source_sha256": "4dbead4282194a76e76ed595bc09768d1125031fb627b29a36c4d56e8eeffc9b",
   "generated_from": 70,
   "routes": [
     {
@@ -302,6 +302,7 @@
     "budget_wall_time_ms",
     "candidate_name",
     "canonical_name",
+    "categories",
     "claims_cursor",
     "client_request_id",
     "compose_outcomes",
@@ -368,6 +369,7 @@
     "mention_count_min",
     "merged",
     "message",
+    "metadata",
     "min_confidence",
     "min_score",
     "model",
@@ -418,6 +420,7 @@
     "time_window",
     "title",
     "to_entity",
+    "top_k",
     "trace",
     "type_hint",
     "type_id",

@@ -163,6 +163,7 @@ beforeAll(async () => {
           paths: [],
           shape_disposition: "not_declared",
           claims: [],
+          checked_answer: null,
           is_final: true,
           cumulative_count: 1,
           estimated_remaining: 0,
